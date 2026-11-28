@@ -137,6 +137,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("script.thumbnailBack", "Script Thumbnail Back", [], None),
     uic!("script.thumbnailForward", "Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
+    uic!("window.workspace.simple", "Simple", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
     uic!("window.workspace.saveChanges", "Save Changes to this Workspace", ["Window", "Workspaces"], None),

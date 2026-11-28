@@ -50,6 +50,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut preset_action: Option<(String, String)> = None;
     egui::ScrollArea::vertical().id_salt("fx-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
         for &top in tops {
+            let simple = app.ui.workspace == crate::simple_bar::WORKSPACE;
+            if simple && !app.ui.effects_only.is_empty() && !app.ui.effects_only.iter().any(|f| f == top) {
+                continue;
+            }
             if top == "Presets" {
                 let was_open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == top);
                 let any = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));

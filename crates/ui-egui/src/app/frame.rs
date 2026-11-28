@@ -66,6 +66,12 @@ impl FilmcraftApp {
         }
         let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
+        let mut body = body;
+        if self.ui.mode == state::Mode::Edit && self.ui.workspace == crate::simple_bar::WORKSPACE {
+            let bar = egui::Rect::from_min_size(body.min, egui::vec2(body.width(), crate::simple_bar::HEIGHT));
+            crate::simple_bar::show(self, ui, bar);
+            body.min.y = bar.max.y + 1.0;
+        }
         match self.ui.mode {
             state::Mode::Edit => self.dock_area(ui, body),
             state::Mode::Import => panels::import_mode::show(self, ui, body),

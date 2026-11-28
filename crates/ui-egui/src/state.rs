@@ -471,6 +471,12 @@ pub struct UiState {
     pub expanded_bins: Vec<u64>,
     /// Expanded folders in the Effects panel.
     pub expanded_fx: Vec<String>,
+    /// Simple workspace: the category chosen in its bar.
+    #[serde(default)]
+    pub simple_category: String,
+    /// Simple workspace: top folders the Effects panel is limited to (empty = all).
+    #[serde(default)]
+    pub effects_only: Vec<String>,
     /// Effects panel: the Color Grading Presets folder shown as a thumbnail grid (wide panel).
     #[serde(default)]
     pub lumetri_grid_folder: Option<String>,
@@ -1029,6 +1035,8 @@ impl Default for UiState {
             source: MonitorView::default(),
             project_search: String::new(),
             effects_search: String::new(),
+            simple_category: "media".into(),
+            effects_only: Vec::new(),
             expanded_bins: vec![],
             expanded_fx: vec!["Video Transitions".into(), "Video Transitions/Dissolve".into()],
             lumetri_grid_folder: None,

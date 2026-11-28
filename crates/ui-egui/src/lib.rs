@@ -74,6 +74,7 @@ mod rtl;
 pub mod scope_worker;
 pub mod scrub;
 mod shuttle;
+pub mod simple_bar;
 pub mod source_playback;
 pub mod state;
 pub mod theme;
@@ -423,6 +424,8 @@ pub struct FilmcraftApp {
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
+    /// Workspace to open when none has been used yet (set by the desktop app).
+    pub first_run_workspace: Option<&'static str>,
     /// Window ▸ Workspaces: saved layouts ([`dock::WORKSPACES_FILE`] in the data directory).
     pub workspaces: dock::WorkspacePrefs,
     /// Workspace names and the current one, as last handed to the native menu.

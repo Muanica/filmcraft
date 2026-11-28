@@ -176,6 +176,11 @@ impl FilmcraftApp {
                 self.restore_remembered_layout(&w);
             } else if self.workspaces.last.is_none() {
                 self.workspace_restored = true;
+                if self.workspaces.current.is_empty()
+                    && let Some(first) = self.first_run_workspace
+                {
+                    self.set_workspace(first);
+                }
             }
         }
         self.applied_prefs = Some(p);
