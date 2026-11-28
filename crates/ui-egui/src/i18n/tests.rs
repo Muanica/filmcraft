@@ -7,6 +7,7 @@ fn catalog_text(l: Language) -> Option<&'static str> {
         Language::Ja => Some(include_str!("ja.tsv")),
         Language::Es => Some(include_str!("es.tsv")),
         Language::PtBr => Some(include_str!("pt-br.tsv")),
+        Language::Pt => Some(include_str!("pt.tsv")),
         Language::Uk => Some(include_str!("uk.tsv")),
         Language::ZhCn => Some(include_str!("zh-cn.tsv")),
         Language::De => Some(include_str!("de.tsv")),
@@ -575,7 +576,10 @@ fn system_language_follows_the_preferred_locales() {
     for tag in ["uk", "uk-UA", "uk_UA.UTF-8", "UK-ua"] {
         assert_eq!(l(&[tag]), Language::Uk);
     }
-    assert_eq!(l(&["pt_PT.UTF-8@euro"]), Language::PtBr);
+    assert_eq!(l(&["pt_PT.UTF-8@euro"]), Language::Pt);
+    assert_eq!(l(&["pt"]), Language::Pt);
+    assert_eq!(l(&["pt-MZ"]), Language::Pt, "an unlisted Portuguese region gets the European catalog");
+    assert_eq!(l(&["pt_BR.UTF-8"]), Language::PtBr);
     for tag in ["zh", "zh-CN", "zh_CN.UTF-8", "zh-Hans", "zh-Hans-CN", "zh-SG", "ZH-cn", "zh.UTF-8"] {
         assert_eq!(l(&[tag]), Language::ZhCn, "{tag}");
     }

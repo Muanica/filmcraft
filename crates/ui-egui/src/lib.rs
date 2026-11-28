@@ -426,6 +426,8 @@ pub struct FilmcraftApp {
     workspace_restored: bool,
     /// Workspace to open when none has been used yet (set by the desktop app).
     pub first_run_workspace: Option<&'static str>,
+    /// Interface language to set when none has been chosen yet (set by the desktop app).
+    pub first_run_language: Option<&'static str>,
     /// Window ▸ Workspaces: saved layouts ([`dock::WORKSPACES_FILE`] in the data directory).
     pub workspaces: dock::WorkspacePrefs,
     /// Workspace names and the current one, as last handed to the native menu.

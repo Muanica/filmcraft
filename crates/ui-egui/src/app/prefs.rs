@@ -176,10 +176,27 @@ impl FilmcraftApp {
                 self.restore_remembered_layout(&w);
             } else if self.workspaces.last.is_none() {
                 self.workspace_restored = true;
-                if self.workspaces.current.is_empty()
-                    && let Some(first) = self.first_run_workspace
-                {
-                    self.set_workspace(first);
+                if self.workspaces.current.is_empty() {
+                    // first run: the interface language the build ships with, which the user can
+                    // still change in Settings ▸ General or Edit ▸ Language. Before the workspace,
+                    // whose panel titles are translated as its layout is built.
+                    if let Some(code) = self.first_run_language
+                        && self.session.prefs.general.interface_language == "system"
+                    {
+                        match self.session.execute("prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": code})) {
+                            Ok(_) => {
+                                if let Some(language) = i18n::Language::parse(code) {
+                                    self.ui.language = language;
+                                    i18n::set_current(language);
+                                    ctx.set_language(Some(language.bcp47().to_owned()));
+                                }
+                            }
+                            Err(e) => self.ui.status = e.to_string(),
+                        }
+                    }
+                    if let Some(first) = self.first_run_workspace {
+                        self.set_workspace(first);
+                    }
                 }
             }
         }

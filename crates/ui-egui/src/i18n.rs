@@ -38,6 +38,8 @@ pub enum Language {
     /// Persisted as `pt-br` (the blanket `rename_all` would produce `ptbr`).
     #[serde(rename = "pt-br")]
     PtBr,
+    /// European Portuguese, persisted as `pt`.
+    Pt,
     Uk,
     /// Simplified Chinese, persisted as `zh-cn`.
     #[serde(rename = "zh-cn")]
@@ -63,6 +65,7 @@ pub enum Language {
 static JAPANESE: OnceLock<Catalog> = OnceLock::new();
 static SPANISH: OnceLock<Catalog> = OnceLock::new();
 static PORTUGUESE: OnceLock<Catalog> = OnceLock::new();
+static PORTUGUESE_PT: OnceLock<Catalog> = OnceLock::new();
 static UKRAINIAN: OnceLock<Catalog> = OnceLock::new();
 static CHINESE: OnceLock<Catalog> = OnceLock::new();
 static GERMAN: OnceLock<Catalog> = OnceLock::new();
@@ -78,11 +81,12 @@ static SWEDISH: OnceLock<Catalog> = OnceLock::new();
 static TURKISH: OnceLock<Catalog> = OnceLock::new();
 
 impl Language {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::En,
         Self::Ja,
         Self::Es,
         Self::PtBr,
+        Self::Pt,
         Self::Uk,
         Self::ZhCn,
         Self::De,
@@ -106,6 +110,7 @@ impl Language {
             Self::Ja => "ja",
             Self::Es => "es",
             Self::PtBr => "pt-BR",
+            Self::Pt => "pt-PT",
             Self::Uk => "uk",
             Self::ZhCn => "zh-CN",
             Self::De => "de",
@@ -128,6 +133,7 @@ impl Language {
             Self::Ja => "日本語",
             Self::Es => "Español",
             Self::PtBr => "Português (Brasil)",
+            Self::Pt => "Português (Portugal)",
             Self::Uk => "Українська",
             Self::ZhCn => "简体中文",
             Self::De => "Deutsch",
@@ -150,6 +156,7 @@ impl Language {
             "ja" => Some(Self::Ja),
             "es" => Some(Self::Es),
             "pt-br" => Some(Self::PtBr),
+            "pt" => Some(Self::Pt),
             "uk" => Some(Self::Uk),
             "zh-cn" => Some(Self::ZhCn),
             "de" => Some(Self::De),
@@ -169,7 +176,7 @@ impl Language {
 
     /// Interface Language ▸ System Language (#218): the first of the user's preferred languages
     /// (BCP 47 or POSIX locale tags such as `es-419`, `pt_BR.UTF-8`, most preferred first) that the
-    /// interface has, else English. Any Portuguese gets the Brazilian catalog, the only one there is;
+    /// interface has, else English. Portuguese without a region, and any European Portuguese, get the European catalog, `pt-BR` the Brazilian one;
     /// any German (`de-AT`, `de_CH.UTF-8`…) gets the German one and any French (`fr-CA`, `fr_BE.UTF-8`…)
     /// the French one; any Indonesian (`id-ID`, `id_ID.UTF-8`, and the legacy `in-ID` that older Java
     /// and Android runtimes report) the Indonesian one; any Italian (`it-IT`, `it-CH`, `it_IT.UTF-8`…)
@@ -177,11 +184,10 @@ impl Language {
     /// only for Simplified locales (`zh`, `zh-CN`, `zh-SG`, `zh-Hans…`); Traditional ones (`zh-TW`,
     /// `zh-HK`, `zh-MO`, `zh-Hant…`) are skipped.
     pub fn from_locales(tags: &[String]) -> Self {
-        const PRIMARY: [(&str, Language); 17] = [
+        const PRIMARY: [(&str, Language); 16] = [
             ("en", Language::En),
             ("ja", Language::Ja),
             ("es", Language::Es),
-            ("pt", Language::PtBr),
             ("uk", Language::Uk),
             ("de", Language::De),
             ("ru", Language::Ru),
@@ -200,6 +206,13 @@ impl Language {
             .find_map(|tag| {
                 let mut parts = tag.split(['-', '_', '.', '@']);
                 let primary = parts.next().unwrap_or_default();
+                if primary.eq_ignore_ascii_case("pt") {
+                    // `pt-BR` gets the Brazilian catalog; plain `pt` and every other region
+                    // (`pt-PT`, `pt-MZ`, `pt-AO`…) the European one
+                    let rest = tag.get(primary.len()..).unwrap_or_default();
+                    let sub = if rest.starts_with(['-', '_']) { parts.next().unwrap_or_default() } else { "" };
+                    return Some(if sub.eq_ignore_ascii_case("br") { Language::PtBr } else { Language::Pt });
+                }
                 if primary.eq_ignore_ascii_case("zh") {
                     // the subtag after `zh` (a script or a region), if any; `.UTF-8` / `@x` end it
                     let rest = tag.get(primary.len()..).unwrap_or_default();
@@ -219,6 +232,7 @@ impl Language {
             Self::Ja => "ja",
             Self::Es => "es",
             Self::PtBr => "pt-br",
+            Self::Pt => "pt",
             Self::Uk => "uk",
             Self::ZhCn => "zh-cn",
             Self::De => "de",
@@ -242,6 +256,7 @@ impl Language {
             Self::Ja => Some(JAPANESE.get_or_init(|| Catalog::parse(include_str!("i18n/ja.tsv")))),
             Self::Es => Some(SPANISH.get_or_init(|| Catalog::parse(include_str!("i18n/es.tsv")))),
             Self::PtBr => Some(PORTUGUESE.get_or_init(|| Catalog::parse(include_str!("i18n/pt-br.tsv")))),
+            Self::Pt => Some(PORTUGUESE_PT.get_or_init(|| Catalog::parse(include_str!("i18n/pt.tsv")))),
             Self::Uk => Some(UKRAINIAN.get_or_init(|| Catalog::parse(include_str!("i18n/uk.tsv")))),
             Self::ZhCn => Some(CHINESE.get_or_init(|| Catalog::parse(include_str!("i18n/zh-cn.tsv")))),
             Self::De => Some(GERMAN.get_or_init(|| Catalog::parse(include_str!("i18n/de.tsv")))),
@@ -500,6 +515,7 @@ mod bcp47_tests {
     fn accesskit_tags_use_protocol_spelling() {
         assert_eq!(Language::En.bcp47(), "en");
         assert_eq!(Language::PtBr.bcp47(), "pt-BR");
+        assert_eq!(Language::Pt.bcp47(), "pt-PT");
         assert_eq!(Language::ZhCn.bcp47(), "zh-CN");
         for language in Language::ALL {
             let tag = language.bcp47();
@@ -523,6 +539,7 @@ mod feature_name_tests {
             ("ja", include_str!("i18n/ja.tsv")),
             ("ko", include_str!("i18n/ko.tsv")),
             ("pl", include_str!("i18n/pl.tsv")),
+            ("pt", include_str!("i18n/pt.tsv")),
             ("pt-br", include_str!("i18n/pt-br.tsv")),
             ("ru", include_str!("i18n/ru.tsv")),
             ("sv", include_str!("i18n/sv.tsv")),

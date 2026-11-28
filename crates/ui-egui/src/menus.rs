@@ -38,6 +38,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.italian", "Italiano", ["Edit", "Language"], None),
     uic!("app.language.polish", "Polski", ["Edit", "Language"], None),
     uic!("app.language.portuguese", "Português (Brasil)", ["Edit", "Language"], None),
+    uic!("app.language.portuguesept", "Português (Portugal)", ["Edit", "Language"], None),
     uic!("app.language.swedish", "Svenska", ["Edit", "Language"], None),
     uic!("app.language.turkish", "Türkçe", ["Edit", "Language"], None),
     uic!("app.language.russian", "Русский", ["Edit", "Language"], None),
@@ -299,6 +300,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             | "app.language.japanese"
             | "app.language.spanish"
             | "app.language.portuguese"
+            | "app.language.portuguesept"
             | "app.language.ukrainian"
             | "app.language.chinese"
             | "app.language.german"
@@ -329,6 +331,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             "app.language.japanese" => crate::i18n::Language::Ja,
             "app.language.spanish" => crate::i18n::Language::Es,
             "app.language.portuguese" => crate::i18n::Language::PtBr,
+            "app.language.portuguesept" => crate::i18n::Language::Pt,
             "app.language.ukrainian" => crate::i18n::Language::Uk,
             "app.language.chinese" => crate::i18n::Language::ZhCn,
             "app.language.german" => crate::i18n::Language::De,
@@ -1079,6 +1082,19 @@ pub struct MenuItem {
 
 pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics and Titles", "View", "Window", "Help"];
 
+/// The top-level menus the Simple workspace shows. The rest stay out of the way of someone who is
+/// learning: every command is still there in any other workspace.
+pub const SIMPLE_MENUS: [&str; 5] = ["File", "Edit", "Clip", "View", "Help"];
+
+/// Submenus the Simple workspace leaves out of the menus it does show.
+const SIMPLE_HIDDEN_GROUPS: [&str; 5] = ["Display Mode", "Playback Resolution", "Paused Resolution", "Guide Templates", "Workspaces"];
+
+/// Whether `path` is shown in the Simple workspace.
+fn simple_shows(path: &[String]) -> bool {
+    path.first().is_some_and(|top| SIMPLE_MENUS.contains(&top.as_str()))
+        && !path.iter().skip(1).any(|group| SIMPLE_HIDDEN_GROUPS.contains(&group.as_str()))
+}
+
 /// Labels only the native macOS app menu shows, with no command in the menu tree behind them: the
 /// Settings submenu and the predefined Hide, Hide Others and Quit items. They are translated through
 /// the catalogs like menu labels (`apps/filmcraft/src/native_menu.rs`).
@@ -1093,6 +1109,7 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
             "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),
             "app.language.spanish" => it.checked = Some(app.ui.language == crate::i18n::Language::Es),
             "app.language.portuguese" => it.checked = Some(app.ui.language == crate::i18n::Language::PtBr),
+            "app.language.portuguesept" => it.checked = Some(app.ui.language == crate::i18n::Language::Pt),
             "app.language.ukrainian" => it.checked = Some(app.ui.language == crate::i18n::Language::Uk),
             "app.language.chinese" => it.checked = Some(app.ui.language == crate::i18n::Language::ZhCn),
             "app.language.german" => it.checked = Some(app.ui.language == crate::i18n::Language::De),
@@ -1384,15 +1401,20 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
 /// Draw the in-window menu bar.
 pub fn menu_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("interface-language"), app.ui.language));
-    let items = menu_items_with_focus(app, ui.ctx());
+    let mut items = menu_items_with_focus(app, ui.ctx());
+    let simple = app.ui.workspace == crate::simple_bar::WORKSPACE;
+    if simple {
+        items.retain(|item| simple_shows(&item.path));
+    }
     // Draw Edit ▸ Label with the user's live palette, not the baked-in label colours.
     let labels = app.session.prefs.labels.clone();
     let ctx = ui.ctx().clone();
     let mut clicked: Option<String> = None;
     // The bar's titles and their menus share one size and colour, as in a native menu bar.
     egui::MenuBar::new().style(crate::theme::menu_style).config(egui::containers::menu::MenuConfig::new().style(crate::theme::menu_style)).ui(ui, |ui| {
-        let mut titles = Vec::with_capacity(MENUS.len());
-        for top in MENUS {
+        let tops: &[&str] = if simple { &SIMPLE_MENUS } else { &MENUS };
+        let mut titles = Vec::with_capacity(tops.len());
+        for &top in tops {
             let mine: Vec<&MenuItem> = items.iter().filter(|i| i.path.first().map(String::as_str) == Some(top)).collect();
             let r = ui.menu_button(app.ui.language.tr(top), |ui| {
                 ui.set_min_width(260.0);

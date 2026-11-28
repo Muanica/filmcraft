@@ -1,0 +1,8 @@
+asset:        pt.tsv
+title:        European Portuguese interface translation catalog
+author:       FilmCraft contributors
+source:       derived from pt-br.tsv
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT and LICENSE-APACHE
+added:        2026-11-28 by Muanica
+notes:        European Portuguese adaptation of the original pt-br catalog's clean-room NLE vocabulary.
