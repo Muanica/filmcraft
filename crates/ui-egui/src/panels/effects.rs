@@ -140,6 +140,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         }
                     }
                     app.auto.add(&format!("effects.item.{}", d.id), r, d.name);
+                    crate::panels::effect_preview::on_hover(app, &resp, d);
                     if resp.drag_started_by(egui::PointerButton::Primary) {
                         crate::panels::start_drag_effect(ui, d.id);
                     }

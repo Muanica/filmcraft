@@ -8,6 +8,7 @@ pub mod clip_mismatch;
 pub mod color_dialogs;
 pub mod dialogs;
 pub mod effect_controls;
+pub mod effect_preview;
 pub mod effects;
 pub mod essential_sound;
 pub mod events;
