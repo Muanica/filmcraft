@@ -85,7 +85,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }
                 continue;
             }
-            let mut items: Vec<_> = defs.iter().filter(|d| d.category.first() == Some(&top)).filter(|d| matches_effect(d, filter)).collect();
+            let mut items: Vec<_> = defs
+                .iter()
+                .filter(|d| d.category.first() == Some(&top))
+                .filter(|d| matches_effect(d, filter))
+                .filter(|d| !simple || crate::simple_fx::listed(d))
+                .collect();
             // Premiere lists effect folders and effects alphabetically (obsolete ones last)
             if top == "Video Effects" || top == "Legacy" {
                 items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
@@ -173,7 +178,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.status = e.to_string();
     }
     if let Some(id) = apply {
-        let r = app.session.execute("effects.apply", json!({"effect": id}));
+        let params = crate::simple_fx::apply_params(app, &id, None);
+        let r = app.session.execute("effects.apply", params);
         if let Err(e) = r {
             app.ui.status = e.to_string();
         }

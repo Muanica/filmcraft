@@ -1,6 +1,6 @@
 use super::clips::paint_hatch;
 use super::layout::{Layout, max_scroll, min_pps, new_track_at};
-use super::menus::{CLIP_MENU, EditPointTarget, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
+use super::menus::{CLIP_MENU, EditPointTarget, SIMPLE_CLIP_MENU, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
 use super::snap::{snap, snap_playhead, snap_transition};
 use super::{
     Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed, Rect, Sense, Sequence,
@@ -1089,7 +1089,13 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             let r = Rect::from_min_max(pos2(layout.x_of(t), row.rect.min.y + 1.0), pos2(layout.x_of(t) + 60.0, row.rect.max.y - 1.0));
             ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
         }
-        if drop_released(&ctx) {
+        if drop_released(&ctx)
+            && let Some(what) = crate::simple_lib::dragged(ui)
+        {
+            // a text style or shape from the Simple workspace's library
+            crate::simple_lib::timeline_drop(app, &what, t, row.as_ref().map(|r| r.index));
+            crate::panels::clear_drag(ui);
+        } else if drop_released(&ctx) {
             let mut q = json!({"template": template, "time": t.0});
             if let Some(row) = row {
                 q["track"] = json!(row.index);
@@ -1208,7 +1214,8 @@ fn effect_drop_preview(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                 } else if transition_kind.is_some() {
                     app.session.execute("effects.apply", params)
                 } else {
-                    app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
+                    let params = crate::simple_fx::apply_params(app, &effect, Some(json!([clip.0])));
+                    app.session.execute("effects.apply", params)
                 };
                 if let Err(e) = r {
                     app.ui.status = e.to_string();
@@ -1430,7 +1437,8 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             let all_enabled = !picked.is_empty() && picked.iter().all(|it| it.enabled);
             let linked = picked.iter().any(|it| it.link.is_some());
             let mut first = true;
-            for group in CLIP_MENU {
+            let menu = if crate::simple_bar::active(app) { SIMPLE_CLIP_MENU } else { CLIP_MENU };
+            for group in menu {
                 if !std::mem::take(&mut first) {
                     ui.separator();
                 }

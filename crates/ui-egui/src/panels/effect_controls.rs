@@ -184,7 +184,8 @@ fn drop_effect(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(
         } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {
             app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": params_clips}))
         } else {
-            app.session.execute("effects.apply", json!({"effect": effect, "clips": params_clips}))
+            let params = crate::simple_fx::apply_params(app, &effect, Some(params_clips));
+            app.session.execute("effects.apply", params)
         };
         if result.is_ok() {
             break;

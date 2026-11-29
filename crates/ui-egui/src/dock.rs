@@ -79,6 +79,7 @@ impl PanelKind {
     ];
     pub fn title(self) -> &'static str {
         match self {
+            PanelKind::Project if crate::simple_bar::is_on() => "Library",
             PanelKind::Project => "Project",
             PanelKind::MediaBrowser => "Media Browser",
             PanelKind::Libraries => "Libraries",
@@ -273,6 +274,10 @@ pub fn find(prefs: &WorkspacePrefs, query: &str) -> Option<String> {
 /// A workspace as saved: the user's saved version, else the built-in default. An entry that
 /// does not read or validate falls back to the default and stays in the file untouched.
 pub fn saved_workspace(prefs: &WorkspacePrefs, name: &str) -> Workspace {
+    // the Simple workspace always opens as designed, so a learner never finds it rearranged
+    if name == crate::simple_bar::WORKSPACE {
+        return Workspace::new(workspace(name));
+    }
     prefs.saved.iter().find(|saved| saved.name == name).and_then(read_saved).unwrap_or_else(|| Workspace::new(workspace(name)))
 }
 
@@ -630,14 +635,12 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         ),
         // Library on the left, picture in the middle, the selected clip's settings on the right,
         // timeline along the bottom.
+        // (the library is the Project panel, which the Simple workspace draws as its library, and
+        // the Timeline has its toolbar over it: `simple_lib`)
         "Simple" => vsplit(
-            Ratio(0.56),
-            hsplit(
-                Ratio(0.34),
-                tabs(&[Project, Effects, EssentialGraphics, Text, LumetriColor], 0),
-                hsplit(Ratio(0.65), tabs(&[Program], 0), tabs(&[EffectControls], 0)),
-            ),
-            bottom_editing(),
+            Ratio(0.58),
+            hsplit(Ratio(0.33), tabs(&[Project], 0), hsplit(Ratio(0.64), tabs(&[Program], 0), tabs(&[Properties, EffectControls], 0))),
+            tabs(&[Timeline], 0),
         ),
         "Effects" => hsplit(
             Ratio(0.8),
@@ -1033,13 +1036,16 @@ mod tests {
     }
 
     /// In every built-in workspace Tools and the Audio Meters keep their widths as the window
-    /// resizes; every other group resizes with it.
+    /// resizes; every other group resizes with it. The Simple workspace has neither (its Timeline
+    /// carries its own toolbar), so nothing in it is fixed.
     #[test]
     fn workspaces_fix_only_tools_and_meters() {
         for w in WORKSPACES {
             let layout = workspace(w);
             let fixed = layout.root.as_ref().map(fixed_splits).unwrap_or_default();
-            assert_eq!(fixed, vec![SplitSize::FixedFirst(TOOLS_WIDTH), SplitSize::FixedSecond(METERS_WIDTH)], "{w}");
+            let expected =
+                if w == crate::simple_bar::WORKSPACE { vec![] } else { vec![SplitSize::FixedFirst(TOOLS_WIDTH), SplitSize::FixedSecond(METERS_WIDTH)] };
+            assert_eq!(fixed, expected, "{w}");
         }
     }
 

@@ -75,6 +75,8 @@ pub mod scope_worker;
 pub mod scrub;
 mod shuttle;
 pub mod simple_bar;
+pub mod simple_fx;
+pub mod simple_lib;
 pub mod source_playback;
 pub mod state;
 pub mod theme;

@@ -331,6 +331,23 @@ fn zero_fps_is_refused() {
 }
 
 #[test]
+fn effects_apply_takes_starting_values() {
+    let mut s = demo();
+    let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    let undo = s.history.undo.len();
+    // a value out of range or for a parameter the effect lacks refuses the whole command
+    assert!(s.execute("effects.apply", json!({"clips": [c], "effect": "gaussian_blur", "values": {"blurriness": -5.0}})).is_err());
+    assert!(s.execute("effects.apply", json!({"clips": [c], "effect": "gaussian_blur", "values": {"nope": 1.0}})).is_err());
+    assert_eq!(s.history.undo.len(), undo, "a refused apply changes nothing");
+    s.execute("effects.apply", json!({"clips": [c], "effect": "gaussian_blur", "values": {"blurriness": 30.0, "dimensions": "Horizontal"}})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1.clone();
+    let blur = it.effects.last().unwrap();
+    assert_eq!(blur.params["blurriness"].value, filmcraft_project::ParamValue::Float(30.0));
+    let default = filmcraft_project::find_effect("gaussian_blur").unwrap().param("dimensions").unwrap().default.clone();
+    assert_ne!(blur.params["dimensions"].value, default, "a choice takes its option name");
+}
+
+#[test]
 fn effects_and_keyframes() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;

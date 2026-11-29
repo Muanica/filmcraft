@@ -42,6 +42,10 @@ impl FilmcraftApp {
     /// remembered belongs to it (a layout of another workspace, or one that does not read back,
     /// leaves the saved layout in place).
     pub(crate) fn restore_remembered_layout(&mut self, workspace: &str) {
+        // the Simple workspace always opens as designed (`dock::saved_workspace`)
+        if workspace == crate::simple_bar::WORKSPACE {
+            return;
+        }
         if let Some(saved) = self.workspaces.last.as_ref().filter(|l| l.name == workspace).and_then(dock::read_saved) {
             self.ui.dock = saved.layout().clone();
         }

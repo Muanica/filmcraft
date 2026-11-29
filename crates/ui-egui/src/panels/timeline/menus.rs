@@ -68,6 +68,15 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     &[("Reveal in Project", "clip.revealInProject"), ("Join Through Edits", "sequence.joinThroughEdits")],
 ];
 
+/// The clip menu of the Simple workspace: the everyday actions only.
+pub(crate) const SIMPLE_CLIP_MENU: &[&[(&str, &str)]] = &[
+    &[("Cut", "edit.cut"), ("Copy", "edit.copy"), ("Paste", "edit.paste"), ("Duplicate", "edit.duplicate")],
+    &[("Split", "sequence.addEdit"), ("Delete", "edit.rippleDelete")],
+    &[("Enable", "clip.enable"), ("Link", "clip.link")],
+    &[("Speed/Duration…", "clip.speedDuration")],
+    &[("Fit to frame", "clip.fitToFrame"), ("Fill frame", "clip.fillFrame")],
+];
+
 /// The cut right-clicked on a track (#219): the clip ending there and the clip starting there,
 /// either missing at the ends of a gap. Its menu offers the edit point's trim types, Apply Default
 /// Transitions and Join Through Edits, like Premiere's edit point menu.

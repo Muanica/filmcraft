@@ -1,8 +1,9 @@
 //! Hover previews of the Effects panel's video effects and transitions in the Simple workspace: a
 //! small picture of what the effect does, or the transition playing in a loop, beside the row
 //! under the pointer. They are drawn from the procedural preview picture
-//! (`filmcraft_render::lumetri_presets::preview_image`), with each effect at its default values,
-//! which is what applying it gives; an effect that changes nothing at its defaults says so.
+//! (`filmcraft_render::lumetri_presets::preview_image`), with each effect at the starting values
+//! the Simple workspace applies it with (`crate::simple_fx`); an effect that still changes nothing
+//! says so. The same pictures are the tiles of the Simple workspace's effect and transition grids.
 //!
 //! Each picture is computed once and kept as a texture; a transition computes one more of its
 //! frames per repaint while it is shown, so a slow computer never stalls on a whole loop at once.
@@ -11,7 +12,6 @@
 use egui::{Align2, Rect, Sense, pos2, vec2};
 use filmcraft_project::{EffectDef, EffectKind};
 use filmcraft_render::Image;
-use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Rgba, Target};
@@ -109,19 +109,7 @@ fn effect_picture(app: &mut FilmcraftApp, ctx: &egui::Context, def: &EffectDef) 
     }
     let (source, _) = pictures();
     let mut img = source.clone();
-    let cx = filmcraft_render::effects::FxCtx {
-        t: Tick::ZERO,
-        px_scale: W as f32 / 1920.0,
-        mask_scale: W as f32 / 1920.0,
-        seconds: 1.0,
-        timecode: "00:00:01:00",
-        clip_name: "",
-        project: None,
-        env: None,
-        frame_rate: 24.0,
-        working: filmcraft_color::WorkingSpace::Rec709,
-    };
-    filmcraft_render::effects::apply(&mut img, &def.instance(), &cx);
+    filmcraft_render::effects::apply(&mut img, &crate::simple_fx::instance(def), &crate::simple_fx::preview_ctx(W));
     let unchanged = img.px.len() == source.px.len() && img.px.iter().zip(&source.px).all(|(a, b)| (a - b).abs() < 1e-3);
     ctx.data_mut(|d| d.insert_temp(note_id, unchanged));
     (upload(app, ctx, &name, &img), unchanged.then(note))
@@ -132,7 +120,26 @@ fn effect_picture(app: &mut FilmcraftApp, ctx: &egui::Context, def: &EffectDef) 
 fn transition_frame(app: &mut FilmcraftApp, ctx: &egui::Context, def: &EffectDef) -> egui::TextureId {
     let now = ctx.input(|i| i.time).rem_euclid(HOLD_A + RUN + HOLD_B);
     let p = ((now - HOLD_A) / RUN).clamp(0.0, 1.0);
-    let step = (p * (STEPS - 1) as f64).round() as usize;
+    transition_step(app, ctx, def, (p * (STEPS - 1) as f64).round() as usize)
+}
+
+/// A grid tile's picture of effect `def`.
+pub fn effect_tile(app: &mut FilmcraftApp, ctx: &egui::Context, def: &EffectDef) -> egui::TextureId {
+    effect_picture(app, ctx, def).0
+}
+
+/// A grid tile's picture of transition `def`: halfway through, or playing while `playing`.
+pub fn transition_tile(app: &mut FilmcraftApp, ctx: &egui::Context, def: &EffectDef, playing: bool) -> egui::TextureId {
+    if playing {
+        ctx.request_repaint();
+        transition_frame(app, ctx, def)
+    } else {
+        transition_step(app, ctx, def, STEPS / 2)
+    }
+}
+
+/// Frame `step` of `STEPS` of transition `def`.
+fn transition_step(app: &mut FilmcraftApp, ctx: &egui::Context, def: &EffectDef, step: usize) -> egui::TextureId {
     let name = |k: usize| format!("transition-preview-{}-{k}", def.id);
     if let Some((id, _)) = app.texture_existing(&name(step)) {
         return id;

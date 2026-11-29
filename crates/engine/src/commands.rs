@@ -3722,67 +3722,107 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Effects =================
-        cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…"}"#, has_seq, |s, p| {
-            let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
-            let def = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
-            if filmcraft_project::graphic::is_layer_id(def.id) {
-                return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
-            }
-            if matches!(def.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition) {
-                let mut q = p.clone();
-                q["effect"] = json!(def.id);
-                return apply_transition(s, &q, if def.kind == filmcraft_project::EffectKind::VideoTransition { TrackKind::Video } else { TrackKind::Audio });
-            }
-            let clips = clips_p(s, p);
-            if clips.is_empty() {
-                return Err(bad("effects.apply", "select clips first"));
-            }
-            let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
-            // Audio effects belong on audio clips. A video clip in an A/V pair is retargeted to
-            // its linked audio so double-click / drop on the picture still applies Parametric EQ.
-            let clips = if is_audio { audio_effect_targets(s, &clips) } else { clips };
-            if clips.is_empty() {
-                return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
-            }
-            let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
-            let label = format!("Apply {}", def.name);
-            // standard effects run on the clip's source picture, so "auto" points (the centre) are
-            // measured in it, not in the sequence frame
-            let source_sizes: std::collections::BTreeMap<ClipId, (u32, u32)> = s
-                .active_sequence()
-                .map(|q| clips.iter().filter_map(|c| q.find_item(*c).and_then(|(_, i)| s.project.source_size(i.item)).map(|sz| (*c, sz))).collect())
-                .unwrap_or_default();
-            // Answer `{"applied":[{"clip","index","effect"}]}`: where each instance landed, so an
-            // agent can address it (`effects.setParam`, `effects.remove`) without a `sequence_inspect`
-            // round trip, as `timeline.place` answers with its clips (#1545).
-            let applied = s.edit_sequence(&label, |q, _, _| {
-                let mut applied = Vec::new();
-                for t in q.all_tracks_mut() {
-                    if (t.kind == TrackKind::Audio) != is_audio {
-                        continue;
-                    }
-                    for i in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
-                        let mut inst = def.instance();
-                        let size = source_sizes.get(&i.id).copied().unwrap_or((fw, fh));
-                        // intrinsic effects (Motion) are laid out in the sequence frame, as `reset_params` does
-                        let frame = if def.intrinsic { (fw, fh) } else { size };
-                        resolve_auto_points(&mut inst, frame, size);
-                        // at the end of the stack, as in Premiere, so the indices already
-                        // handed out (graphics.list effectIndex…) stay valid (#1879); the
-                        // renderer applies the intrinsic ones after the standard ones anyway
-                        i.effects.push(inst);
-                        let pos = i.effects.len() - 1;
-                        applied.push(json!({"clip": i.id.0, "index": pos, "effect": def.id}));
+        cmd!(
+            "effects.apply",
+            "Apply Effect",
+            [],
+            None,
+            r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…","values":{"param":value,…}? (starting values instead of the defaults, as effects.setParam takes them)}"#,
+            has_seq,
+            |s, p| {
+                let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
+                let def = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
+                if filmcraft_project::graphic::is_layer_id(def.id) {
+                    return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
+                }
+                if matches!(def.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition) {
+                    let mut q = p.clone();
+                    q["effect"] = json!(def.id);
+                    return apply_transition(
+                        s,
+                        &q,
+                        if def.kind == filmcraft_project::EffectKind::VideoTransition { TrackKind::Video } else { TrackKind::Audio },
+                    );
+                }
+                let clips = clips_p(s, p);
+                if clips.is_empty() {
+                    return Err(bad("effects.apply", "select clips first"));
+                }
+                // `values`: starting values in place of the defaults, checked against the definition
+                // before anything changes, so a bad value refuses the whole command
+                let mut values: Vec<(String, ParamValue)> = Vec::new();
+                if let Some(obj) = p.get("values").and_then(Value::as_object) {
+                    let base = def.instance();
+                    for (pid, val) in obj {
+                        let pd = def.param(pid).ok_or_else(|| bad("effects.apply", format!("`{}` has no parameter `{pid}`", def.name)))?;
+                        let val = match (&pd.kind, val) {
+                            (filmcraft_project::ParamKind::Choice(opts), Value::String(name)) => json!(
+                                opts.iter()
+                                    .position(|o| o.eq_ignore_ascii_case(name))
+                                    .ok_or_else(|| bad("effects.apply", format!("`{pid}` must be one of {opts:?}")))?
+                            ),
+                            _ => val.clone(),
+                        };
+                        let current = base.param(pid).map(|prm| prm.value.clone()).unwrap_or_else(|| pd.default.clone());
+                        let v = json_to_param(&current, &val).ok_or_else(|| bad("effects.apply", format!("`{pid}`: value has the wrong type")))?;
+                        if let (filmcraft_project::ParamKind::Float { min, max, .. }, ParamValue::Float(x)) = (&pd.kind, &v)
+                            && !(*min..=*max).contains(x)
+                        {
+                            return Err(bad("effects.apply", format!("`{pid}` must be between {min} and {max}, got {x}")));
+                        }
+                        values.push((pid.clone(), v));
                     }
                 }
-                // a video effect on only audio clips changes nothing: refuse before the edit commits an empty undo step
-                if applied.is_empty() {
-                    return Err(bad("effects.apply", format!("`{}` does not apply to the selected clips", def.name)));
+                let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
+                // Audio effects belong on audio clips. A video clip in an A/V pair is retargeted to
+                // its linked audio so double-click / drop on the picture still applies Parametric EQ.
+                let clips = if is_audio { audio_effect_targets(s, &clips) } else { clips };
+                if clips.is_empty() {
+                    return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
                 }
-                Ok(applied)
-            })?;
-            Ok(json!({"applied": applied}))
-        }),
+                let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
+                let label = format!("Apply {}", def.name);
+                // standard effects run on the clip's source picture, so "auto" points (the centre) are
+                // measured in it, not in the sequence frame
+                let source_sizes: std::collections::BTreeMap<ClipId, (u32, u32)> = s
+                    .active_sequence()
+                    .map(|q| clips.iter().filter_map(|c| q.find_item(*c).and_then(|(_, i)| s.project.source_size(i.item)).map(|sz| (*c, sz))).collect())
+                    .unwrap_or_default();
+                // Answer `{"applied":[{"clip","index","effect"}]}`: where each instance landed, so an
+                // agent can address it (`effects.setParam`, `effects.remove`) without a `sequence_inspect`
+                // round trip, as `timeline.place` answers with its clips (#1545).
+                let applied = s.edit_sequence(&label, |q, _, _| {
+                    let mut applied = Vec::new();
+                    for t in q.all_tracks_mut() {
+                        if (t.kind == TrackKind::Audio) != is_audio {
+                            continue;
+                        }
+                        for i in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
+                            let mut inst = def.instance();
+                            let size = source_sizes.get(&i.id).copied().unwrap_or((fw, fh));
+                            // intrinsic effects (Motion) are laid out in the sequence frame, as `reset_params` does
+                            let frame = if def.intrinsic { (fw, fh) } else { size };
+                            resolve_auto_points(&mut inst, frame, size);
+                            for (pid, v) in &values {
+                                inst.params.insert(pid.clone(), filmcraft_project::Param::new(v.clone()));
+                            }
+                            // at the end of the stack, as in Premiere, so the indices already
+                            // handed out (graphics.list effectIndex…) stay valid (#1879); the
+                            // renderer applies the intrinsic ones after the standard ones anyway
+                            i.effects.push(inst);
+                            let pos = i.effects.len() - 1;
+                            applied.push(json!({"clip": i.id.0, "index": pos, "effect": def.id}));
+                        }
+                    }
+                    // a video effect on only audio clips changes nothing: refuse before the edit commits an empty undo step
+                    if applied.is_empty() {
+                        return Err(bad("effects.apply", format!("`{}` does not apply to the selected clips", def.name)));
+                    }
+                    Ok(applied)
+                })?;
+                Ok(json!({"applied": applied}))
+            }
+        ),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
