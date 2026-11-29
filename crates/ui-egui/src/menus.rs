@@ -1091,8 +1091,7 @@ const SIMPLE_HIDDEN_GROUPS: [&str; 5] = ["Display Mode", "Playback Resolution", 
 
 /// Whether `path` is shown in the Simple workspace.
 fn simple_shows(path: &[String]) -> bool {
-    path.first().is_some_and(|top| SIMPLE_MENUS.contains(&top.as_str()))
-        && !path.iter().skip(1).any(|group| SIMPLE_HIDDEN_GROUPS.contains(&group.as_str()))
+    path.first().is_some_and(|top| SIMPLE_MENUS.contains(&top.as_str())) && !path.iter().skip(1).any(|group| SIMPLE_HIDDEN_GROUPS.contains(&group.as_str()))
 }
 
 /// Labels only the native macOS app menu shows, with no command in the menu tree behind them: the

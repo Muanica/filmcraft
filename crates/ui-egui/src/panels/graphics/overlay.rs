@@ -92,7 +92,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     reconcile_gfx_edit(app);
     let t = app.tokens;
     let views = visible_layers(app, pic, frame);
-    let tool = app.ui.tool;
+    let tool = crate::simple_bar::monitor_tool(app);
     let accent = t.accent;
     let painter = ui.painter().with_clip_rect(pic.expand(12.0));
     for v in &views {
@@ -160,6 +160,20 @@ fn draw_boxes(
             let is_edit = editing.as_ref().is_some_and(|e| e.clip == v.clip.0 && e.layer == v.layer);
             // only the selected layers have a box; that of the text being typed into is red, as in Premiere
             if !(selected || is_edit) {
+                continue;
+            }
+            let simple = crate::simple_bar::active(app);
+            if simple {
+                // the Simple workspace: a white outline with large round handles, no anchor point
+                painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(2.0, if is_edit { t.danger } else { Color32::WHITE })));
+                if selected && !is_edit {
+                    for (n, c) in handle_points(&q).iter().enumerate() {
+                        let r = if n < 4 { crate::simple_bar::HANDLE_RADIUS } else { crate::simple_bar::HANDLE_RADIUS - 2.0 };
+                        crate::simple_bar::paint_handle(painter, *c, r, accent);
+                        let g = crate::simple_bar::HANDLE_GRAB;
+                        app.auto.add(&format!("program.layer.{}.{}.handle.{n}", v.clip.0, v.layer), Rect::from_center_size(*c, vec2(g, g)), "scale handle");
+                    }
+                }
                 continue;
             }
             painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.0, if is_edit { t.danger } else { accent })));
@@ -290,8 +304,11 @@ fn press(
                 Tool::Selection | Tool::Type | Tool::VerticalType => {
                     // of the selected layers: the anchor point first (it can sit on a handle), then the handles
                     let selected = || views.iter().filter(|v| Some(v.clip) == sel_clip && sel_layers.contains(&v.layer));
-                    let anchor = selected().find(|v| tool == Tool::Selection && (anchor_screen(v) - p).length() <= 7.0);
-                    let handle = selected().find_map(|v| handle_points(&v.quad()).iter().position(|c| (*c - p).length() <= 7.0).map(|n| (v.clip, v.layer, n)));
+                    // (the Simple workspace has no anchor point: a press in the middle moves the layer)
+                    let simple = crate::simple_bar::active(app);
+                    let anchor = selected().find(|v| tool == Tool::Selection && !simple && (anchor_screen(v) - p).length() <= 7.0);
+                    let grab = crate::simple_bar::grab_radius(app, 7.0);
+                    let handle = selected().find_map(|v| handle_points(&v.quad()).iter().position(|c| (*c - p).length() <= grab).map(|n| (v.clip, v.layer, n)));
                     let corner = selected()
                         .find_map(|v| corner_handles(v).and_then(|(_, pts)| pts.iter().position(|c| (*c - p).length() <= 6.0)).map(|n| (v.clip, v.layer, n)));
                     if let Some(v) = anchor {

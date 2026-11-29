@@ -336,11 +336,13 @@ fn pin_drag(
     }
 }
 
-fn grab_at(pl: &Placement, p: Pos2) -> Option<Grab> {
-    if (pl.anchor_at - p).length() <= ANCHOR_GRAB {
+fn grab_at(pl: &Placement, p: Pos2, simple: bool) -> Option<Grab> {
+    // the Simple workspace has no anchor point: a press in the middle of the picture moves it
+    if !simple && (pl.anchor_at - p).length() <= ANCHOR_GRAB {
         return Some(Grab::Anchor);
     }
-    if let Some(n) = pl.handles.iter().position(|h| (*h - p).length() <= GRAB) {
+    let grab = if simple { crate::simple_bar::HANDLE_GRAB } else { GRAB };
+    if let Some(n) = pl.handles.iter().position(|h| (*h - p).length() <= grab) {
         return Some(Grab::Handle(n));
     }
     if inside(&pl.quad, p) {
@@ -437,6 +439,10 @@ fn angle_deg(v: egui::Vec2) -> f64 {
 fn draw(app: &mut FilmcraftApp, ui: &egui::Ui, pl: &Placement, name: &str) {
     let accent = app.tokens.accent;
     let painter = ui.painter();
+    if crate::simple_bar::active(app) {
+        draw_simple(app, painter, pl, name);
+        return;
+    }
     painter.add(egui::Shape::closed_line(pl.quad.to_vec(), Stroke::new(1.0, accent)));
     app.auto.add("program.transform.box", Rect::from_points(&pl.quad), name);
     let mid = centre(&pl.quad);
@@ -460,6 +466,20 @@ fn draw(app: &mut FilmcraftApp, ui: &egui::Ui, pl: &Placement, name: &str) {
     painter.line_segment([a - vec2(ANCHOR_ARM, 0.0), a + vec2(ANCHOR_ARM, 0.0)], Stroke::new(1.0, accent));
     painter.line_segment([a - vec2(0.0, ANCHOR_ARM), a + vec2(0.0, ANCHOR_ARM)], Stroke::new(1.0, accent));
     app.auto.add("program.transform.anchor", Rect::from_center_size(a, vec2(ANCHOR_GRAB, ANCHOR_GRAB) * std::f32::consts::SQRT_2), "anchor point");
+}
+
+/// The Simple workspace's box: a thicker outline with large round handles on the corners and the
+/// middles of the sides, and no anchor point (a press anywhere inside moves the picture).
+fn draw_simple(app: &mut FilmcraftApp, painter: &egui::Painter, pl: &Placement, name: &str) {
+    let accent = app.tokens.accent;
+    painter.add(egui::Shape::closed_line(pl.quad.to_vec(), Stroke::new(2.0, Color32::WHITE)));
+    app.auto.add("program.transform.box", Rect::from_points(&pl.quad), name);
+    let grab = vec2(crate::simple_bar::HANDLE_GRAB, crate::simple_bar::HANDLE_GRAB) * std::f32::consts::SQRT_2;
+    for (n, c) in pl.handles.iter().enumerate() {
+        let r = if n < 4 { crate::simple_bar::HANDLE_RADIUS } else { crate::simple_bar::HANDLE_RADIUS - 2.0 };
+        crate::simple_bar::paint_handle(painter, *c, r, accent);
+        app.auto.add(&format!("program.transform.handle.{n}"), Rect::from_center_size(*c, grab), "scale handle");
+    }
 }
 
 /// The pointer for what it would take hold of at `at` (or has hold of). There is no system
@@ -513,11 +533,16 @@ fn rotate_pointer(painter: &egui::Painter, at: Pos2, out: egui::Vec2) {
 
 /// The top-most clip at the playhead whose picture is under `p`.
 fn clip_under(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), p: Pos2) -> Option<ClipId> {
+    clip_under_where(app, pic, frame, p, |_| true)
+}
+
+/// [`clip_under`] among the clips `keep` accepts.
+fn clip_under_where(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), p: Pos2, keep: impl Fn(ClipId) -> bool) -> Option<ClipId> {
     let seq = app.session.active_sequence()?;
     let t = app.session.playhead();
     let view = frame_to_screen(pic, frame);
     let project = &app.session.project;
-    seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
+    seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled && keep(it.id)).find_map(|it| {
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
         let m = view.then_apply(&filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(project, it.item), it.effect_time_at(t)));
         inside(&quad_of(&m, size), p).then_some(it.id)
@@ -527,10 +552,14 @@ fn clip_under(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), p: Pos2) -> Opti
 /// The selected effect's box (or Corner Pin's corners) on the Program monitor picture `pic`, and
 /// double-clicking a clip's picture to select its Motion.
 pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame: (u32, u32)) {
-    if app.ui.tool != Tool::Selection || app.ui.mask_pen.is_some() {
+    if crate::simple_bar::monitor_tool(app) != Tool::Selection || app.ui.mask_pen.is_some() {
         return;
     }
+    let simple = crate::simple_bar::active(app);
     let mut actions: Vec<(String, Value)> = Vec::new();
+    // the Simple workspace selects a clip with one click on its picture, as phone editors do
+    let single = simple && ui.input(|i| i.pointer.primary_clicked());
+    let mut on_box = false;
     let id = egui::Id::unique("program-transform");
     let drag_id = id.with("drag");
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
@@ -541,13 +570,14 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         // (as far again beyond the rotate zone, where a click lets go of the box; and the handles
         // held at the monitor's edge)
         let area = Rect::from_points(&pl.quad).union(Rect::from_points(&pl.handles));
+        on_box = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| grab_at(&pl, p, simple).is_some());
         let resp = ui.interact(area.expand(ROTATE_REACH * 2.0), id, Sense::click_and_drag());
         // the left button only: a middle or right drag leaves the picture alone
         let left = egui::PointerButton::Primary;
         if resp.drag_started_by(left) {
             // where the button went down (a drag starts only after the pointer has moved a little)
             let p = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).unwrap_or(pl.anchor_at);
-            match grab_at(&pl, p) {
+            match grab_at(&pl, p, simple) {
                 Some(grab) => {
                     let angle = angle_deg(p - pl.anchor_at);
                     ui.data_mut(|d| d.insert_temp(drag_id, Drag { sel, grab, start: p, from: pl, angle, turned: 0.0 }));
@@ -585,7 +615,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
             }
             cursor(ui, &pl, d.grab, cur, pic);
         } else if let Some(p) = resp.hover_pos()
-            && let Some(grab) = grab_at(&pl, p)
+            && let Some(grab) = grab_at(&pl, p, simple)
         {
             cursor(ui, &pl, grab, p, pic);
         }
@@ -596,7 +626,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
             });
         }
         // a click beside the box (not on it, a handle or a corner's rotate zone) lets go of it
-        if resp.clicked() && !double && resp.interact_pointer_pos().is_some_and(|p| grab_at(&pl, p).is_none()) {
+        if resp.clicked() && !double && resp.interact_pointer_pos().is_some_and(|p| grab_at(&pl, p, simple).is_none()) {
             actions.push(("effects.select".into(), json!({"none": true})));
         }
     }
@@ -612,6 +642,24 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
             actions.push(("timeline.select".into(), json!({"clips": [clip.0]})));
         }
         actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": "motion"})));
+    } else if single
+        && !double
+        && app.ui.gfx_edit.is_none()
+        && let Some(p) = ui.input(|i| i.pointer.interact_pos()).filter(|p| pic.contains(*p) && ui.rect_contains_pointer(pic))
+    {
+        // a text or shape under the pointer is the graphics overlay's: select that layer, even
+        // when the box of the clip under it would take the click
+        if let Some((clip, layer)) = crate::panels::graphics::layer_at(app, pic, frame, p) {
+            if on_box {
+                actions.push(("graphics.selectLayer".into(), json!({"clip": clip.0, "layers": [layer]})));
+            }
+        } else if !on_box
+            // the empty part of a graphic is see-through: the click reaches the picture under it
+            && let Some(clip) = clip_under_where(app, pic, frame, p, |c| !crate::panels::graphics::is_graphic_clip(app, c))
+        {
+            actions.push(("timeline.select".into(), json!({"clips": [clip.0]})));
+            actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": "motion"})));
+        }
     }
     crate::panels::effect_controls::run(app, ui.ctx(), actions);
 }

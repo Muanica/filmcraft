@@ -107,6 +107,11 @@ pub fn selected_graphic(app: &FilmcraftApp) -> Option<(ClipId, TrackItem)> {
     app.session.state.selection.iter().copied().find(|c| is_graphic_clip(app, *c)).and_then(|c| q.find_item(c).map(|(_, it)| (c, it.clone())))
 }
 
+/// The top-most graphic layer (its clip and index) under `p` on the Program monitor picture `pic`.
+pub(crate) fn layer_at(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), p: Pos2) -> Option<(ClipId, usize)> {
+    visible_layers(app, pic, frame).into_iter().find(|v| v.hit(p)).map(|v| (v.clip, v.layer))
+}
+
 /// Whether the Properties panel should show the graphic editor.
 pub fn graphic_selected(app: &FilmcraftApp) -> bool {
     selected_graphic(app).is_some()
