@@ -79,13 +79,6 @@ jobs:
           CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
           CRAFT_FONTS_REQUIRED: "1"
         run: ./packaging/windows/package.ps1 -Arch x64 -Nightly -BuildOnly
-      - name: Synthetic Windows packaging contracts
-        shell: pwsh
-        run: |
-          $fixtures = Join-Path $env:RUNNER_TEMP 'nightly-fixtures'
-          New-Item -ItemType Directory -Force -Path $fixtures | Out-Null
-          ./packaging/windows/nightly-package-tests.ps1 -FixtureRoot $fixtures
-          ./packaging/windows/nightly-signing-tests.ps1 -FixtureRoot $fixtures
       - name: Keep the unsigned intermediate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -94,6 +87,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Synthetic Windows packaging contracts
+        shell: pwsh
+        run: |
+          $fixtures = Join-Path $env:RUNNER_TEMP 'nightly-fixtures'
+          New-Item -ItemType Directory -Force -Path $fixtures | Out-Null
+          ./packaging/windows/nightly-package-tests.ps1 -FixtureRoot $fixtures
+          ./packaging/windows/nightly-signing-tests.ps1 -FixtureRoot $fixtures
 
   linux:
     name: Nightly tar (x86_64, unsigned)
