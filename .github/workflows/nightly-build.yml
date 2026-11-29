@@ -20,6 +20,65 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  portatil:
+    name: Windows portatil (normal, sem Launcher)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@f5141455aac7b2eb4708aa259d8ffcdf10fde939
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@f5141455aac7b2eb4708aa259d8ffcdf10fde939
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@f5141455aac7b2eb4708aa259d8ffcdf10fde939
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - name: Build the portable app
+        shell: pwsh
+        env:
+          FILMCRAFT_BUILD_CHANNEL: stable
+          FILMCRAFT_REQUIRE_WINRES: "1"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:FILMCRAFT_BUILD_SHA = (git rev-parse HEAD).Trim()
+          $env:FILMCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          cargo build --release --locked -p filmcraft --features filmcraft/neural-voices --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
+          $out = 'portatil/FilmCraft'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/filmcraft.exe', 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md' $out
+          Set-Content -Encoding ascii -Path "$out/portable.txt" -Value 'FilmCraft portable: data is kept in the data folder next to filmcraft.exe.'
+          foreach ($lic in Get-ChildItem -Path 'craft-fonts/fonts/*/OFL.txt') {
+            Copy-Item $lic.FullName "$out/OFL-$($lic.Directory.Name).txt"
+          }
+      - name: Upload the portable app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: filmcraft-windows-portatil
+          path: portatil
+          if-no-files-found: error
+          retention-days: 30
+
   windows:
     name: Nightly GUI ZIP (x86_64, unsigned)
     if: >-
