@@ -574,6 +574,17 @@ fn draw_clip(
         cp.rect_filled(r, 4.0, Color32::from_black_alpha(110));
     }
     if selected {
+        // the clip's keyframes (any effect, its sound's too): a white diamond where each one is
+        let mut xs: Vec<f32> = keyframe_times(it).chain(sound.into_iter().flat_map(keyframe_times)).map(|t| x_in(r, it, t)).collect();
+        xs.sort_by(f32::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+        // one at an end of the clip is drawn just inside it
+        for x in xs.into_iter().filter(|x| *x >= r.min.x - 0.5 && *x <= r.max.x + 0.5) {
+            let c = pos2(x.clamp(r.min.x + 7.0, (r.max.x - 7.0).max(r.min.x + 7.0)), pics.center().y);
+            let d = |s: f32| vec![c + vec2(0.0, -s), c + vec2(s, 0.0), c + vec2(0.0, s), c + vec2(-s, 0.0)];
+            cp.add(egui::Shape::convex_polygon(d(6.5), Color32::from_black_alpha(170), Stroke::NONE));
+            cp.add(egui::Shape::convex_polygon(d(5.0), Color32::WHITE, Stroke::NONE));
+        }
         p.rect_stroke(r, 4.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
         for head in [true, false] {
             let h = handle_rect(r, head);
@@ -586,6 +597,20 @@ fn draw_clip(
 }
 
 /// The white grip on a selected clip's start (`head`) or end.
+/// Sequence times of the keyframes of every effect of `it`, its graphic layers' included.
+fn keyframe_times(it: &TrackItem) -> impl Iterator<Item = Tick> + '_ {
+    it.effects.iter().flat_map(|e| e.params.values()).flat_map(|p| p.keyframes.iter()).map(move |k| {
+        // keyframes are kept in media time
+        let offset = if it.reverse { it.source_out() - k.time - Tick(1) } else { k.time - it.source_in };
+        it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
+    })
+}
+
+/// Where sequence time `t` falls across the clip `it` drawn over `r`.
+fn x_in(r: Rect, it: &TrackItem, t: Tick) -> f32 {
+    r.min.x + ((t.seconds() - it.start.seconds()) / it.duration.seconds().max(1e-9)) as f32 * r.width()
+}
+
 fn handle_rect(r: Rect, head: bool) -> Rect {
     let x = if head { r.min.x } else { r.max.x - 7.0 };
     Rect::from_min_size(pos2(x, r.min.y), vec2(7.0, r.height()))
