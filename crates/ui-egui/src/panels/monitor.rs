@@ -569,6 +569,10 @@ fn controls_row(
     if separate_source_drag {
         crate::panels::source_drag::controls(app, ui, Rect::from_min_size(pos2(row1.center().x - 52.0, settings_y + 26.0), vec2(104.0, 24.0)));
     }
+    // the Simple workspace's frame shape, between the zoom and the resolution
+    if which == Which::Program && crate::simple_bar::is_on() && !stacked_controls && rr.min.x - zr.max.x > 100.0 {
+        aspect_menu(app, ui, Rect::from_min_size(pos2(zr.max.x + 8.0, settings_y), vec2(84.0, 24.0)), &t);
+    }
     let rresp = crate::widgets::dropdown_text(ui, rr, crate::i18n::t(res.label()), &t, egui::Id::unique((prefix, "res")));
     app.auto.add(&format!("{prefix}.resolution"), rr, "Select Playback Resolution");
     egui::Popup::menu(&rresp).show(|ui| {
@@ -1425,6 +1429,46 @@ fn paint_ruler_markers(
         } else if shows(m.start) {
             crate::widgets::marker_glyph(p, glyph(m.start), 3.0, crate::widgets::MarkerPart::Whole, c);
         }
+    }
+}
+
+/// Frame shapes the Simple workspace offers: (label, width, height).
+const ASPECTS: [(&str, u32, u32); 6] =
+    [("16:9", 1920, 1080), ("9:16", 1080, 1920), ("1:1", 1080, 1080), ("4:5", 1080, 1350), ("4:3", 1440, 1080), ("21:9", 2560, 1080)];
+
+/// The label of a frame `w`×`h`: one of [`ASPECTS`] when it has that shape, else its size.
+fn aspect_label(w: u32, h: u32) -> String {
+    ASPECTS
+        .iter()
+        .find(|(_, aw, ah)| u64::from(w) * u64::from(*ah) == u64::from(h) * u64::from(*aw))
+        .map_or_else(|| format!("{w}×{h}"), |(l, _, _)| (*l).to_string())
+}
+
+/// The Program monitor's frame-shape menu in the Simple workspace: changes the sequence's frame
+/// size (positions and sizes of the clips follow), one undo step.
+fn aspect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, t: &Tokens) {
+    let Some((w, h)) = app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)) else { return };
+    let label = aspect_label(w, h);
+    let name = tl!("Aspect ratio");
+    let resp = crate::widgets::dropdown_text(ui, r, &label, t, egui::Id::unique("simple-aspect"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{name}: {label}")));
+    app.auto.add_response("program.aspect", &resp, name);
+    let resp = resp.on_hover_text(name);
+    let mut pick = None;
+    egui::Popup::menu(&resp).show(|ui| {
+        for (l, aw, ah) in ASPECTS {
+            let on = u64::from(w) * u64::from(ah) == u64::from(h) * u64::from(aw);
+            let item = ui.selectable_label(on, l);
+            app.auto.add(&format!("program.aspect.{l}"), item.rect, l);
+            if item.clicked() && !on {
+                pick = Some((aw, ah));
+            }
+        }
+    });
+    if let Some((aw, ah)) = pick
+        && let Err(e) = app.session.execute("sequence.settings", json!({"width": aw, "height": ah, "scaleMotion": true}))
+    {
+        app.ui.status = e.to_string();
     }
 }
 
