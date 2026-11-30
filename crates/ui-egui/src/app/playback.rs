@@ -133,6 +133,7 @@ impl FilmcraftApp {
         self.playback.rest_at = None;
         self.playback.preroll = None;
         self.playback.meter.finish();
+        self.log_playback();
         self.frames.stop_prefetch();
         if let Some(a) = self.audio.as_mut() {
             a.stop();
@@ -560,5 +561,28 @@ mod smooth_playhead_tests {
         let mut app = playing_at(0.1);
         app.stop();
         assert_eq!(app.shown_playhead(), app.session.playhead());
+    }
+}
+
+impl FilmcraftApp {
+    /// One line in the log per playback: frames shown and dropped, the resolution, whether proxies
+    /// were on, and the frame workers' decode and render times (the median and the slowest
+    /// twentieth), so a log from a slow computer says what to make faster.
+    fn log_playback(&self) {
+        let (shown, dropped) = self.playback.meter.counts();
+        if shown + dropped == 0 {
+            return;
+        }
+        let f = self.frames.stats().to_json();
+        log::info!(
+            "playback: {shown} frames shown, {dropped} dropped, at {}, proxies {}, decode ms p50 {:.1} p95 {:.1}, render ms p50 {:.1} p95 {:.1}, {} frame workers",
+            self.ui.program.res.label(),
+            if self.session.prefs.media.enable_proxies { "on" } else { "off" },
+            f["decodeMs"]["p50"].as_f64().unwrap_or(0.0),
+            f["decodeMs"]["p95"].as_f64().unwrap_or(0.0),
+            f["renderMs"]["p50"].as_f64().unwrap_or(0.0),
+            f["renderMs"]["p95"].as_f64().unwrap_or(0.0),
+            self.frames.workers(),
+        );
     }
 }

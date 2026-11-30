@@ -211,6 +211,57 @@ fn drop_indicator(app: &FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, which
     }
 }
 
+/// The Simple workspace: when the Program Monitor drops more than a fifth of the frames it plays,
+/// a note on the picture says so, with a button that lowers the playback resolution one step
+/// (`view.playbackRes.*`) and counts again from there. Automation id `simple.preview.lighter`.
+fn lighter_hint(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, which: Which, t: &Tokens) {
+    if which != Which::Program || !app.playback.playing || app.ui.fullscreen_program || !crate::simple_bar::is_on() {
+        return;
+    }
+    let (shown, dropped) = app.playback.meter.counts();
+    if shown + dropped < 24 || dropped * 5 <= shown + dropped {
+        return;
+    }
+    let next = match app.ui.program.res {
+        PlaybackRes::Full => Some("half"),
+        PlaybackRes::Half => Some("quarter"),
+        PlaybackRes::Quarter => Some("eighth"),
+        _ => None,
+    };
+    let text = match next {
+        Some(_) => format!("{}  ·  {}", tl!("The preview is skipping frames"), tl!("Make it lighter")),
+        None => tl!("The preview is skipping frames").to_string(),
+    };
+    let font = Tokens::ui(12.0);
+    let galley = ui.painter().layout_no_wrap(text.clone(), font, Color32::WHITE);
+    // bottom left, clear of the handles a selected clip has on the frame's corners and edges
+    let size = galley.size() + vec2(16.0, 8.0);
+    let r = Rect::from_min_size(pos2(video_area.min.x + 14.0, video_area.max.y - size.y - 16.0), size);
+    let sense = if next.is_some() { Sense::click() } else { Sense::hover() };
+    // a layer of its own above the picture, whose direct manipulation would otherwise take the click
+    let area = egui::Area::new(egui::Id::unique("simple-preview-lighter")).order(egui::Order::Foreground).fixed_pos(r.min).constrain(false);
+    let resp = area
+        .show(ui.ctx(), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(size, sense);
+            let fill = if resp.hovered() { t.accent } else { Color32::from_black_alpha(190) };
+            ui.painter().rect_filled(rect, 6.0, fill);
+            ui.painter().galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
+            resp
+        })
+        .inner;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, next.is_some(), &text));
+    app.auto.add_response("simple.preview.lighter", &resp, &text);
+    if resp.clicked()
+        && let Some(step) = next
+    {
+        let ctx = ui.ctx().clone();
+        match crate::menus::invoke(app, &ctx, &format!("view.playbackRes.{step}"), serde_json::json!({"monitor": "program"})) {
+            Ok(_) => app.playback.meter.start(app.playback.speed),
+            Err(e) => app.ui.status = e,
+        }
+    }
+}
+
 /// The monitor's settings as drawn: cinema mode shows the finished picture, and the saved settings
 /// are back when it ends.
 fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::MonitorView {
@@ -387,6 +438,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         );
     }
     drop_indicator(app, ui, video_area, which, &t);
+    lighter_hint(app, ui, video_area, which, &t);
     if cinema {
         ui.set_clip_rect(saved_clip);
         return;

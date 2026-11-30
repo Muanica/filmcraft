@@ -316,7 +316,8 @@ impl FilmcraftApp {
                     }
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
-                filmcraft_engine::Event::Toast { message, .. } => self.status(message),
+                // the engine writes English: a message the catalogue knows is shown translated
+                filmcraft_engine::Event::Toast { message, .. } => self.status(crate::i18n::t(&message).to_string()),
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
         }

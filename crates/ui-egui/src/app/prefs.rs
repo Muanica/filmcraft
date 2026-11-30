@@ -209,6 +209,8 @@ impl FilmcraftApp {
                 }
             }
         }
+        // after the workspace is restored: these are the Simple workspace's
+        self.light_preview_defaults(prev.is_none());
         self.applied_prefs = Some(p);
     }
 
@@ -264,5 +266,36 @@ impl FilmcraftApp {
             self.timeline_view_last = Some(s);
             self.session.state.timeline_views.insert(active, s);
         }
+    }
+}
+
+impl FilmcraftApp {
+    /// At start in the Simple workspace: Preferences ▸ Media ▸ Automatic proxies is `auto` unless
+    /// it was chosen, and on a weak computer ([`filmcraft_engine::proxies::weak_computer`]) the
+    /// Program and Source monitors play at a quarter of the picture and show half of it when
+    /// still, unless set otherwise. Only when the preferences are first applied (`starting`); the
+    /// other workspaces keep FilmCraft's defaults.
+    fn light_preview_defaults(&mut self, starting: bool) {
+        if !starting || self.workspaces.current != crate::simple_bar::WORKSPACE {
+            return;
+        }
+        if self.session.prefs.media.auto_proxies.is_empty()
+            && let Err(e) = self.session.execute("prefs.set", serde_json::json!({"key": "media.autoProxies", "value": "auto"}))
+        {
+            self.ui.status = e.to_string();
+        }
+        if !filmcraft_engine::proxies::weak_computer() {
+            return;
+        }
+        use crate::state::PlaybackRes;
+        for view in [&mut self.ui.program, &mut self.ui.source] {
+            if view.res == PlaybackRes::Half {
+                view.res = PlaybackRes::Quarter;
+            }
+            if view.paused_res == PlaybackRes::Full {
+                view.paused_res = PlaybackRes::Half;
+            }
+        }
+        log::info!("weak computer ({:?} threads): monitors play at 1/4, show 1/2 when still", std::thread::available_parallelism().map(|n| n.get()).ok());
     }
 }
