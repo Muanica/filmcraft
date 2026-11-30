@@ -11,18 +11,22 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+  # Fork: every push to modo-simples builds the Windows portable ZIP only (the other legs need
+  # dispatch or the full-ci label).
+  push:
+    branches: [modo-simples]
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-build-${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: nightly-build-${{ github.event_name == 'push' && github.ref || github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   portatil:
     name: Windows portatil (normal, sem Launcher)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 90
     env:
