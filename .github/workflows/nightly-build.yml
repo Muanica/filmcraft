@@ -62,7 +62,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $env:FILMCRAFT_BUILD_SHA = (git rev-parse HEAD).Trim()
           $env:FILMCRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
-          cargo build --release --locked -p filmcraft --features filmcraft/neural-voices --target x86_64-pc-windows-msvc
+          cargo build --release --locked -p filmcraft --features 'filmcraft/neural-voices filmcraft/whisper' --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
           $out = 'portatil/FilmCraft'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -71,6 +71,29 @@ jobs:
           foreach ($lic in Get-ChildItem -Path 'craft-fonts/fonts/*/OFL.txt') {
             Copy-Item $lic.FullName "$out/OFL-$($lic.Directory.Name).txt"
           }
+      # Automatic captions with no internet: the speech model the app downloads on request
+      # (crates/speech/src/models.rs, whisper-base, MIT) is put where the portable app looks for it,
+      # each file pinned to the same revision and checked against the same SHA-256.
+      - name: Bundle the speech model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'portatil/FilmCraft/data/models/whisper-base'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $rev = 'e37978b90ca9030d5170a5c07aadb050351a65bb'
+          $files = @(
+            @{ n = 'config.json'; h = 'a153c53883a6799b6f056b4a8d1a515c9926d03994682ba88a7616618d7da0c1' },
+            @{ n = 'generation_config.json'; h = '444b3f636d2fff89dd9ecf549e2a085b61f7ff0fa0246d4628bac6a3b8cc9ba4' },
+            @{ n = 'tokenizer.json'; h = '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566' },
+            @{ n = 'model.safetensors'; h = '07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b' }
+          )
+          foreach ($f in $files) {
+            $to = Join-Path $dir $f.n
+            Invoke-WebRequest -Uri "https://huggingface.co/openai/whisper-base/resolve/$rev/$($f.n)" -OutFile $to
+            $got = (Get-FileHash -Algorithm SHA256 $to).Hash.ToLower()
+            if ($got -ne $f.h) { throw "$($f.n): checksum $got, expected $($f.h)" }
+          }
+          Set-Content -Encoding utf8 -Path 'portatil/FilmCraft/data/models/LICENSE-whisper.txt' -Value 'Whisper base weights by OpenAI, MIT licence: https://github.com/openai/whisper/blob/main/LICENSE (Hugging Face conversion: Apache-2.0).'
       - name: Upload the portable app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
