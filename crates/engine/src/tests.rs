@@ -1644,3 +1644,30 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+/// The Simple Timeline moves a block of main-track clips as one `timeline.move` listing every
+/// clip's new start: clips that trade places land where asked, whole (none is split by another
+/// that is still where it was), and the whole move is one undo step.
+#[test]
+fn clips_moved_together_can_trade_places_without_splitting() {
+    let mut s = demo();
+    let q = s.active_sequence().unwrap();
+    let main = q.video_tracks[0].id;
+    let mut order: Vec<(filmcraft_project::ClipId, Tick)> = q.video_tracks[0].items.iter().map(|i| (i.id, i.duration)).collect();
+    order.sort_by_key(|(id, _)| q.find_item(*id).unwrap().1.start);
+    let count = q.video_tracks[0].items.len();
+    // the first two clips go after the third: c, a, b, then the rest where they were
+    let (a, b, c) = (order[0], order[1], order[2]);
+    let new = [(c.0, Tick::ZERO), (a.0, c.1), (b.0, c.1 + a.1)];
+    let moves: Vec<Value> = new.iter().map(|(id, t)| json!({"clip": id.0, "track": main.0, "time": t.0})).collect();
+    let undo = s.history.undo.len();
+    s.execute("timeline.magnetic", json!({"command": "timeline.move", "params": {"moves": moves, "linked": true}})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].items.len(), count, "no clip was split or lost");
+    for (id, t) in new {
+        let (track, it) = q.find_item(id).unwrap();
+        assert_eq!((track, it.start), (main, t), "clip {} lands where asked", id.0);
+    }
+    assert_eq!(q.find_item(a.0).unwrap().1.duration, a.1, "and keeps its length");
+}

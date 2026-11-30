@@ -923,7 +923,7 @@ const ZOOM_SLIDER_W: f32 = 120.0;
 fn zoom_slider(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect) {
     let t = app.tokens;
     let dur = app.session.active_sequence().map_or(60.0, |q| q.duration().seconds());
-    let lo = crate::panels::timeline::min_pps(dur, app.last_timeline_width).max(1e-3);
+    let lo = crate::panels::timeline::simple::zoom_floor(dur, app.last_timeline_width).max(1e-3);
     let hi = 24_000f64.max(lo * 2.0);
     let v = &mut app.ui.timeline;
     let frac = ((v.target_pps.max(lo).ln() - lo.ln()) / (hi.ln() - lo.ln())).clamp(0.0, 1.0) as f32;

@@ -11,11 +11,16 @@
 //! - Clips are strips of pictures with their name and length; texts and shapes are coloured bars.
 //! - A ruler in minutes and seconds, a white playhead, track headers with only lock, visibility
 //!   and sound, a button on each cut of the main track to add a transition.
+//! - Selecting: a click (Shift or Ctrl adds), a box dragged from an empty place, Ctrl+A. Dragging
+//!   one of several selected clips moves them all: selected main-track clips go together as a
+//!   block, the others keep their tracks and move by the same time (one that would land on
+//!   another clip goes to a new track).
+//! - A scroll bar under the tracks (its ends zoom), and the view follows the playhead while playing.
 //!
 //! The professional Timeline (`super::show`) is untouched; this one draws the same sequence and
 //! edits it only through engine commands. Automation ids: `timeline.simple` (the area),
 //! `timeline.simple.clip.<id>`, `timeline.simple.transition.<id>`, `timeline.simple.addTransition.<clip>`,
-//! `timeline.simple.header.<track>.<lock|eye|sound>`, `timeline.simple.zoom`.
+//! `timeline.simple.header.<track>.<lock|eye|sound>`, `timeline.simple.zoom`, `timeline.zoomBar`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,7 +29,7 @@ use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackItem, TrackKin
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::layout::{Layout, Row, min_pps};
+use super::layout::{Layout, Row};
 use super::waveforms::draw_waveform;
 use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
@@ -42,6 +47,8 @@ const ZONE_H: f32 = 22.0;
 const EDGE: f32 = 8.0;
 /// How near (points) a moved clip snaps to the playhead and to other clips' ends.
 const SNAP: f32 = 9.0;
+/// The scroll bar's strip under the tracks.
+const BAR_H: f32 = 18.0;
 /// The band under a main-track clip's pictures that shows its sound.
 const SOUND_H: f32 = 18.0;
 /// The transition the button on a cut adds.
@@ -114,8 +121,11 @@ impl View {
 enum Drag {
     /// Moving the playhead along the ruler or the empty timeline.
     Scrub,
-    /// Moving a clip; `grab` is where (seconds) in the clip it was taken.
-    Move { clip: ClipId, grab: f64 },
+    /// Moving a clip; `grab` is where (seconds) in the clip it was taken; `group`: the selection
+    /// moves with it.
+    Move { clip: ClipId, grab: f64, group: bool },
+    /// Selecting the clips a box from `from` to the pointer touches; `add` keeps the selection.
+    Marquee { from: Pos2, add: bool },
     /// Trimming a clip's start (`head`) or end.
     Trim { clip: ClipId, head: bool, from_x: f32 },
 }
@@ -164,7 +174,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, 0.0, t.tl_bg);
-    let content = Rect::from_min_max(pos2(rect.min.x + HEADER_W, rect.min.y + RULER_H), rect.max - vec2(4.0, 0.0));
+    let content = Rect::from_min_max(pos2(rect.min.x + HEADER_W, rect.min.y + RULER_H), rect.max - vec2(4.0, BAR_H));
     app.last_timeline_width = content.width();
     super::animate_view(app, &ctx, content, seq_id, seq);
     let view = build(app, seq, rect, content);
@@ -205,12 +215,27 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     interact(app, ui, &view, seq, &resp, hit);
     drops(app, ui, &view, seq);
     draw_playhead(app, &painter, &view);
+    // the scroll bar: drag it along, its ends zoom, a press beside it jumps there
+    let bar = Rect::from_min_max(pos2(content.min.x, rect.max.y - BAR_H + 4.0), pos2(content.max.x, rect.max.y - 4.0));
+    super::scrollbars::zoom_scrollbar(app, ui, bar, extent(seq.duration().seconds()), &t);
     if seq.video_tracks.first().is_none_or(|v1| v1.items.is_empty())
         && seq.audio_tracks.iter().all(|a| a.items.is_empty())
         && let Some(m) = view.main()
     {
         painter.text(m.rect.center(), Align2::CENTER_CENTER, tl!("Drag videos and pictures here"), Tokens::ui(13.0), t.text_dim);
     }
+}
+
+/// How far this Timeline reaches, in seconds: the video and a little after it (a tenth of it, at
+/// least 3 s), where the professional Timeline reaches ten minutes past the end.
+pub(crate) fn extent(sequence_seconds: f64) -> f64 {
+    let s = sequence_seconds.max(0.0);
+    s + (s * 0.1).max(3.0)
+}
+
+/// The least points a second this Timeline zooms out to: all of [`extent`] in a view `width` wide.
+pub(crate) fn zoom_floor(sequence_seconds: f64, width: f32) -> f64 {
+    (f64::from(width.max(0.0)) / extent(sequence_seconds)).clamp(1e-6, 24_000.0)
 }
 
 /// Lay out the rows: the overlays that hold something (the highest on top), the main track, the
@@ -299,7 +324,7 @@ fn wheel(app: &mut FilmcraftApp, ui: &egui::Ui, view: &View, resp: &egui::Respon
             && let Some(p) = resp.hover_pos()
         {
             let at = view.tick_at(p.x).seconds();
-            v.target_pps = (v.target_pps * factor).clamp(min_pps(seq.duration().seconds(), view.content.width()), 24_000.0);
+            v.target_pps = (v.target_pps * factor).clamp(zoom_floor(seq.duration().seconds(), view.content.width()), 24_000.0);
             app.tl.zoom_anchor = Some((at, p.x));
         }
         return;
@@ -341,16 +366,28 @@ fn draw_ruler(app: &FilmcraftApp, p: &egui::Painter, view: &View, seq: &Sequence
     for k in first..=last {
         let secs = k as f64 * minor;
         let x = view.x_of(Tick::from_seconds_f64(secs));
-        let labelled = (secs / step - (secs / step).round()).abs() < 1e-6;
-        let h = if labelled { 8.0 } else { 4.0 };
+        let label = ruler_label(k, minor, step, frames);
+        let h = if label.is_some() { 8.0 } else { 4.0 };
         rp.line_segment([pos2(x, view.ruler.max.y - h), pos2(x, view.ruler.max.y)], Stroke::new(1.0, t.text_faint));
-        if labelled {
-            rp.text(pos2(x + 3.0, view.ruler.min.y + 9.0), Align2::LEFT_CENTER, clock(secs), Tokens::ui(10.5), t.text_dim);
+        if let Some(at) = label {
+            rp.text(pos2(x + 3.0, view.ruler.min.y + 9.0), Align2::LEFT_CENTER, clock(at), Tokens::ui(10.5), t.text_dim);
         } else if frames && view.pps / fps >= 40.0 {
             let f = ((secs - secs.floor()) * fps).round() as i64;
             rp.text(pos2(x + 2.0, view.ruler.min.y + 9.0), Align2::LEFT_CENTER, format!("{f}f"), Tokens::ui(9.0), t.text_faint);
         }
     }
+}
+
+/// The time the `k`th tick of the ruler is labelled with (ticks `minor` seconds apart, labels every
+/// `step` seconds), or `None`. Frame ticks (`frames`) seldom fall on a whole second (23.976 fps
+/// never does), so there the first frame of each labelled second carries its label.
+fn ruler_label(k: i64, minor: f64, step: f64, frames: bool) -> Option<f64> {
+    let secs = k as f64 * minor;
+    if frames {
+        let (now, before) = ((secs / step).floor(), ((k - 1) as f64 * minor / step).floor());
+        return (now > before).then_some(now * step);
+    }
+    ((secs / step - (secs / step).round()).abs() < 1e-6).then_some(secs)
 }
 
 fn draw_playhead(app: &FilmcraftApp, p: &egui::Painter, view: &View) {
@@ -773,12 +810,22 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, view: &View, seq: &Sequen
     {
         let what = hit(app, view, seq, p);
         let new = match what {
-            Hit::Ruler | Hit::Empty => {
-                if matches!(what, Hit::Empty) && !mods.shift {
-                    let _ = app.session.execute("timeline.select", json!({"clips": []}));
-                }
+            Hit::Ruler => {
                 set_playhead(app, view, p.x);
                 Some(Drag::Scrub)
+            }
+            Hit::Empty => {
+                let add = mods.shift || mods.command;
+                if !add {
+                    let _ = app.session.execute("timeline.select", json!({"clips": []}));
+                }
+                // a click places the playhead; a drag draws a box that selects
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    Some(Drag::Marquee { from: p, add })
+                } else {
+                    set_playhead(app, view, p.x);
+                    None
+                }
             }
             Hit::Transition(id) => {
                 let _ = app.session.execute("timeline.select", json!({"transitions": [id.0]}));
@@ -795,7 +842,7 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, view: &View, seq: &Sequen
                 let start = seq.find_item(clip).map_or(Tick::ZERO, |(_, i)| i.start);
                 match edge {
                     Some(head) => Some(Drag::Trim { clip, head, from_x: p.x }),
-                    None => Some(Drag::Move { clip, grab: view.tick_at(p.x).seconds() - start.seconds() }),
+                    None => Some(Drag::Move { clip, grab: view.tick_at(p.x).seconds() - start.seconds(), group: group_of(app, view, clip).len() > 1 }),
                 }
             }
         };
@@ -814,7 +861,23 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, view: &View, seq: &Sequen
     };
     match drag {
         Drag::Scrub => set_playhead(app, view, p.x),
-        Drag::Move { clip, grab } => {
+        Drag::Marquee { from, add } => {
+            let r = Rect::from_two_pos(from, p);
+            let painter = ui.painter().with_clip_rect(view.content);
+            painter.rect_filled(r, 2.0, app.tokens.accent.gamma_multiply(0.18));
+            painter.rect_stroke(r, 2.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
+            if released {
+                select_in_box(app, view, seq, r, add);
+            }
+        }
+        Drag::Move { clip, grab, group: true } => {
+            let plan = group_plan(app, view, seq, clip, grab, p);
+            paint_group(app, ui, view, seq, &plan);
+            if released {
+                finish_group(app, &plan);
+            }
+        }
+        Drag::Move { clip, grab, group: false } => {
             let target = move_target(app, view, seq, clip, grab, p);
             paint_move(app, ui, view, seq, clip, grab, p, target);
             if released && let Some(target) = target {
@@ -838,6 +901,139 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, view: &View, seq: &Sequen
 fn set_playhead(app: &mut FilmcraftApp, view: &View, x: f32) {
     let t = view.tick_at(x.clamp(view.content.min.x, view.content.max.x));
     let _ = app.session.execute("playhead.set", json!({"time": t.0}));
+}
+
+/// Select the clips (with their linked sound) that the box `r` touches; `add` keeps the clips
+/// selected before.
+fn select_in_box(app: &mut FilmcraftApp, view: &View, seq: &Sequence, r: Rect, add: bool) {
+    let mut clips = Vec::new();
+    for row in view.rows.iter().filter(|row| row.lane != Lane::Captions && row.rect.intersects(r)) {
+        let track = if row.lane == Lane::Audio { seq.audio_tracks.get(row.index) } else { seq.video_tracks.get(row.index) };
+        for it in track.into_iter().flat_map(|t| t.items.iter()).filter(|it| !view.hidden.contains(&it.id)) {
+            if view.clip_rect(row, it).intersects(r) {
+                clips.push(it.id.0);
+            }
+        }
+    }
+    if clips.is_empty() {
+        return;
+    }
+    if let Err(e) = app.session.execute("timeline.select", json!({"clips": clips, "add": add, "linked": true})) {
+        app.ui.status = e.to_string();
+    }
+}
+
+/// The clips a drag of `clip` moves: the selection when `clip` is in it with others (a sound drawn
+/// inside its picture counts as the picture), else `clip` alone.
+fn group_of(app: &FilmcraftApp, view: &View, clip: ClipId) -> Vec<ClipId> {
+    let sel: Vec<ClipId> = app.session.state.selection.iter().copied().filter(|c| !view.hidden.contains(c)).collect();
+    if sel.len() >= 2 && sel.contains(&clip) { sel } else { vec![clip] }
+}
+
+/// The main track's clips, in their order (`order`: id and length), after the clips of `block`
+/// move together, in their order, to before the `index`th of the others: every clip's start,
+/// back to back from zero.
+fn block_layout(order: &[(ClipId, Tick)], block: &HashSet<ClipId>, index: usize) -> Vec<(ClipId, Tick)> {
+    let others: Vec<&(ClipId, Tick)> = order.iter().filter(|(c, _)| !block.contains(c)).collect();
+    let moved = order.iter().filter(|(c, _)| block.contains(c));
+    let index = index.min(others.len());
+    let mut t = Tick::ZERO;
+    let mut out = Vec::with_capacity(order.len());
+    for (c, d) in others[..index].iter().copied().chain(moved).chain(others[index..].iter().copied()) {
+        out.push((*c, t));
+        t += *d;
+    }
+    out
+}
+
+/// What a group drag would do: each moving clip's track (`None`: a new one) and start, and the
+/// main track's insertion line when its clips move as a block.
+struct GroupPlan {
+    moves: Vec<(ClipId, Option<TrackId>, Tick)>,
+    line: Option<f32>,
+}
+
+/// The group drag of the selection holding `clip`, with the pointer at `p`: the selected main-track
+/// clips go as a block to where the pointer is among the others (when `clip` is one of them), and
+/// the other selected clips move by the same time as `clip`, each on its own track, or to a new
+/// one where it would land on a clip that stays.
+fn group_plan(app: &FilmcraftApp, view: &View, seq: &Sequence, clip: ClipId, grab: f64, p: Pos2) -> GroupPlan {
+    let mut plan = GroupPlan { moves: Vec::new(), line: None };
+    let (Some(main), Some((tid, it))) = (seq.video_tracks.first(), seq.find_item(clip)) else { return plan };
+    let members: HashSet<ClipId> = group_of(app, view, clip).into_iter().collect();
+    let mut order: Vec<&TrackItem> = main.items.iter().collect();
+    order.sort_by_key(|i| i.start);
+    // how far `clip` moves; the clips off the main track move as far
+    let delta = if tid == main.id {
+        let at = view.tick_at(p.x);
+        let others: Vec<&&TrackItem> = order.iter().filter(|i| !members.contains(&i.id)).collect();
+        let index = others.iter().filter(|o| o.start + Tick(o.duration.0 / 2) < at).count();
+        plan.line = Some(others.get(index).map_or_else(|| others.last().map_or(view.x_of(Tick::ZERO), |l| view.x_of(l.end())), |o| view.x_of(o.start)));
+        let lengths: Vec<(ClipId, Tick)> = order.iter().map(|i| (i.id, i.duration)).collect();
+        let layout = block_layout(&lengths, &members, index);
+        for (c, t) in &layout {
+            if order.iter().any(|i| i.id == *c && i.start != *t) {
+                plan.moves.push((*c, Some(main.id), *t));
+            }
+        }
+        layout.iter().find(|(c, _)| *c == clip).map_or(0, |(_, t)| t.0 - it.start.0)
+    } else {
+        let start = snap_start(app, view, seq, clip, Tick::from_seconds_f64((view.tick_at(p.x).seconds() - grab).max(0.0)), it.duration);
+        start.0 - it.start.0
+    };
+    let off: Vec<(TrackId, &TrackItem)> =
+        seq.all_tracks().filter(|t| t.id != main.id).flat_map(|t| t.items.iter().map(move |i| (t.id, i))).filter(|(_, i)| members.contains(&i.id)).collect();
+    // never before the start: the earliest keeps to zero and the rest keep their distances
+    let earliest = off.iter().map(|(_, i)| i.start.0).min().unwrap_or(0);
+    let delta = delta.max(-earliest);
+    if delta == 0 && plan.moves.is_empty() {
+        return plan;
+    }
+    // clips that move: the members and the sound linked to them
+    let links: HashSet<u64> = seq.all_tracks().flat_map(|t| t.items.iter()).filter(|i| members.contains(&i.id)).filter_map(|i| i.link).collect();
+    let moving = |i: &TrackItem| members.contains(&i.id) || i.link.is_some_and(|l| links.contains(&l));
+    for (track, i) in off {
+        let start = Tick(i.start.0 + delta);
+        let range = filmcraft_time::TimeRange::new(start, i.duration);
+        let blocked = seq.track(track).is_some_and(|t| t.items.iter().any(|o| !moving(o) && o.range().overlaps(&range)));
+        plan.moves.push((i.id, if blocked { None } else { Some(track) }, start));
+    }
+    plan
+}
+
+fn paint_group(app: &FilmcraftApp, ui: &egui::Ui, view: &View, seq: &Sequence, plan: &GroupPlan) {
+    let painter = ui.painter().with_clip_rect(view.content.expand2(vec2(0.0, 4.0)));
+    let accent = app.tokens.accent;
+    for (clip, track, start) in &plan.moves {
+        let Some((row, it)) = lane_of(view, seq, *clip) else { continue };
+        let r = match track.and_then(|t| view.rows.iter().find(|r| r.track == t)) {
+            Some(dest) => dest.rect,
+            // a new track: above the overlays, or below the sound for a sound
+            None if row.lane == Lane::Audio => view.bottom_zone,
+            None => view.top_zone,
+        };
+        let w = (it.duration.seconds() * view.pps) as f32;
+        let ghost = Rect::from_min_size(pos2(view.x_of(*start), r.min.y + 2.0), vec2(w.max(4.0), r.height() - 4.0));
+        painter.rect_filled(ghost, 4.0, Color32::from_white_alpha(40));
+        painter.rect_stroke(ghost, 4.0, Stroke::new(2.0, accent), StrokeKind::Inside);
+    }
+    if let (Some(x), Some(m)) = (plan.line, view.main()) {
+        painter.line_segment([pos2(x, m.rect.min.y - 2.0), pos2(x, m.rect.max.y + 2.0)], Stroke::new(3.0, accent));
+    }
+}
+
+/// Run a group drag's moves as one undo step; the main track closes its gaps after.
+fn finish_group(app: &mut FilmcraftApp, plan: &GroupPlan) {
+    if plan.moves.is_empty() {
+        return;
+    }
+    let moves: Vec<Value> =
+        plan.moves.iter().map(|(c, t, s)| json!({"clip": c.0, "track": t.map_or_else(|| json!("new"), |t| json!(t.0)), "time": s.0})).collect();
+    if let Err(e) = app.session.execute("timeline.magnetic", json!({"command": "timeline.move", "params": {"moves": moves, "linked": true}})) {
+        app.ui.status = e.to_string();
+    } else if plan.moves.iter().any(|(_, t, _)| t.is_none()) {
+        app.ui.timeline.v_scroll = f32::MAX;
+    }
 }
 
 /// Select `clip` (with its linked sound); `add` toggles it in the selection. A text or shape
@@ -1349,5 +1545,34 @@ mod tests {
         s.execute("effects.apply", json!({"effect": DEFAULT_TRANSITION, "clip": left.0, "edge": "out"})).unwrap();
         let after = cuts(&s.active_sequence().unwrap().video_tracks[0]);
         assert!(!after.iter().any(|(c, _)| *c == left), "the cut with a transition has no button");
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn the_ruler_labels_every_second_at_a_fractional_frame_rate() {
+        let fps = 24_000.0 / 1001.0;
+        let labels: Vec<f64> = (0..(fps * 5.0) as i64).filter_map(|k| ruler_label(k, 1.0 / fps, 1.0, true)).collect();
+        assert_eq!(labels, vec![0.0, 1.0, 2.0, 3.0, 4.0], "one label a second, on its first frame");
+        // between labelled seconds: none
+        assert_eq!(ruler_label(5, 0.2, 1.0, false), Some(1.0));
+        assert_eq!(ruler_label(6, 0.2, 1.0, false), None);
+    }
+
+    #[test]
+    fn selected_main_track_clips_move_as_a_block_and_the_rest_close_up() {
+        let s = |n: i64| Tick(n * 1000);
+        let (a, b, c, d) = (ClipId(1), ClipId(2), ClipId(3), ClipId(4));
+        let order = [(a, s(2)), (b, s(3)), (c, s(1)), (d, s(4))];
+        let block: HashSet<ClipId> = [b, d].into_iter().collect();
+        // b and d to the front, in their order; then a and c, back to back from zero
+        assert_eq!(block_layout(&order, &block, 0), vec![(b, s(0)), (d, s(3)), (a, s(7)), (c, s(9))]);
+        // after the last of the others
+        assert_eq!(block_layout(&order, &block, 2), vec![(a, s(0)), (c, s(2)), (b, s(3)), (d, s(6))]);
+        // an index past the end keeps them last
+        assert_eq!(block_layout(&order, &block, 9), block_layout(&order, &block, 2));
     }
 }

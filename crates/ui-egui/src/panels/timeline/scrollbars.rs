@@ -1,4 +1,3 @@
-use super::layout::{min_pps, timeline_extent};
 use super::{Drag, FilmcraftApp, Rect, Sense, Stroke, Tokens, pos2, vec2};
 use crate::widgets::ZoomThumbPart;
 
@@ -7,12 +6,14 @@ use crate::widgets::ZoomThumbPart;
 const MIN_THUMB_W: f32 = 34.0;
 
 /// Where the zoom scroll bar's thumb is: (left edge, width, seconds of scroll per point of thumb
-/// travel). The thumb is as wide as the share of the Timeline in view (never narrower than
+/// travel), on a bar spanning `extent` seconds (the professional Timeline's
+/// `layout::timeline_extent`; the Simple one's sequence and a little after). The thumb is as wide
+/// as the share of the Timeline in view (never narrower than
 /// [`MIN_THUMB_W`]) and its travel covers the whole scroll range, so it reaches both ends of the
 /// bar and moves with the pointer when dragged.
-fn zoom_thumb(bar: Rect, seq_seconds: f64, scroll: f64, pps: f64) -> (f32, f32, f64) {
+fn zoom_thumb(bar: Rect, extent: f64, scroll: f64, pps: f64) -> (f32, f32, f64) {
     let vis = bar.width() as f64 / pps.max(1e-9);
-    let total = timeline_extent(seq_seconds).max(vis);
+    let total = extent.max(vis);
     let w = ((vis / total) as f32 * bar.width()).clamp(MIN_THUMB_W.min(bar.width()), bar.width());
     let travel = (bar.width() - w).max(0.0);
     let range = (total - vis).max(0.0);
@@ -20,15 +21,16 @@ fn zoom_thumb(bar: Rect, seq_seconds: f64, scroll: f64, pps: f64) -> (f32, f32, 
     (bar.min.x + at, w, if travel > 0.5 { range / travel as f64 } else { 0.0 })
 }
 
-/// Draw the zoom scroll bar: the thumb reflects the visible range, a press beside it centres the thumb under the pointer, and the thumb and track are
-/// registered for automation.
-pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, seq_seconds: f64, t: &Tokens) {
+/// Draw the zoom scroll bar over `extent` seconds (see [`zoom_thumb`]): the thumb reflects the
+/// visible range, a press beside it centres the thumb under the pointer, its ends zoom (no farther
+/// out than the whole extent in view), and the thumb and track are registered for automation.
+pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, extent: f64, t: &Tokens) {
     let p = ui.painter();
     p.rect_filled(bar, bar.height() / 2.0, t.separator);
     let v = &mut app.ui.timeline;
     let vis = bar.width() as f64 / v.pps;
-    let total = timeline_extent(seq_seconds).max(vis);
-    let (left, w, per_point) = zoom_thumb(bar, seq_seconds, v.scroll, v.pps);
+    let total = extent.max(vis);
+    let (left, w, per_point) = zoom_thumb(bar, extent, v.scroll, v.pps);
     let thumb = Rect::from_min_max(pos2(left, bar.min.y), pos2(left + w, bar.max.y));
     let hover = ui.rect_contains_pointer(thumb);
     p.rect_filled(thumb, thumb.height() / 2.0, if hover { t.scroll_thumb_hover } else { t.scroll_thumb });
@@ -94,7 +96,7 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
             // a handle: zoom, the other end of the view staying where it is
             _ => {
                 let dx = resp.drag_delta().x as f64 / bar.width().max(1.0) as f64 * total;
-                let floor = min_pps(seq_seconds, bar.width());
+                let floor = (f64::from(bar.width()) / extent.max(1e-9)).clamp(1e-6, 24_000.0);
                 if mode == 1 {
                     let end = v.scroll + vis;
                     let ns = (v.scroll + dx).clamp(0.0, (end - 0.05).max(0.0));
