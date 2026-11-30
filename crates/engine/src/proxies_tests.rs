@@ -479,3 +479,45 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
     crate::proxies::poll(&mut s);
     assert_ne!(s.project.item(items[0]).unwrap().as_media().unwrap().media, before);
 }
+
+/// Preferences ▸ Media ▸ Automatic proxies: importing a video a weak computer cannot preview
+/// smoothly (here 60 frames a second) starts a light copy that attaches when done, and turns
+/// proxies on; a light video gets none, and with the preference off nothing happens.
+#[test]
+fn automatic_proxies_make_light_copies_of_heavy_videos_only() {
+    let root = tmp_dir("auto-proxy");
+    let heavy = root.join("heavy.mov");
+    crate::media_test_util::make_movie_at(&heavy, DemoScene::OceanSunset, W, H, filmcraft_time::FrameRate::FPS_60, 12, 0);
+    let light = root.join("light.mov");
+    make_movie(&light, DemoScene::OceanSunset, W, H, 6);
+    let import = |s: &mut Session, p: &std::path::Path| {
+        let r = s.execute("file.import", json!({"paths": [p.to_string_lossy()]})).unwrap();
+        (crate::ItemId(r["items"][0].as_u64().unwrap()), r)
+    };
+
+    let mut off = Session::default();
+    off.execute("prefs.set", json!({"key": "media.autoProxies", "value": "off"})).unwrap();
+    let (_, r) = import(&mut off, &heavy);
+    assert!(r.get("ingest").is_none_or(|v| v.is_null()), "off: no copy ({r})");
+    assert!(!off.prefs.media.enable_proxies);
+
+    let mut s = Session::default();
+    s.execute("prefs.set", json!({"key": "media.autoProxies", "value": "on"})).unwrap();
+    let (_, r) = import(&mut s, &light);
+    assert!(r.get("ingest").is_none_or(|v| v.is_null()), "a light video needs no copy ({r})");
+    assert!(!s.prefs.media.enable_proxies, "nothing to turn on yet");
+    let (item, r) = import(&mut s, &heavy);
+    let job = r["ingest"]["jobs"][0]["job"].as_u64().unwrap_or_else(|| panic!("a copy of the heavy video: {r}"));
+    assert!(s.prefs.media.enable_proxies, "proxies are turned on to use the copy");
+    let done = |s: &Session| s.jobs.iter().any(|j| j.id == job && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    for _ in 0..1200 {
+        if done(&s) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(done(&s), "the copy finishes");
+    s.poll_persistence();
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert!(m.proxy.is_some(), "the copy is attached to the heavy video");
+}

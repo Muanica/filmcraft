@@ -168,6 +168,8 @@ fn transcode_with_file(
         bitrate_kbps: ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
             as u32,
         part_of_batch: true,
+        // a proxy needs no byte-identical output: the graphics chip encodes it where it can
+        hardware_encoding: filmcraft_export::HardwareEncoding::Auto,
         prores_profile: preset.prores.to_string(),
         output_file,
         ..Default::default()
@@ -531,6 +533,71 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let attach = bool_p(p, "attach").unwrap_or(true);
     let job = start_job(s, label, work, if attach { OnDone::AttachProxies } else { OnDone::Nothing }, bool_p(p, "wait").unwrap_or(false))?;
     Ok(json!({"job": job, "preset": pr.id, "outputs": outputs, "skipped": skipped}))
+}
+
+/// Whether this computer needs help to preview video smoothly: four or fewer processor threads
+/// (the 2-core Pentiums and Celerons of many school computers).
+pub fn weak_computer() -> bool {
+    std::thread::available_parallelism().map_or(true, |n| n.get() <= 4)
+}
+
+/// The proxy preset for a video a weak computer cannot preview smoothly, `None` for the others:
+/// 1080p and larger, more than 30 frames a second, or HEVC / VP9 / AV1 (heavier to decode). Half
+/// size, a quarter from 4K, so the proxy is about 960×540.
+pub fn heavy_video_preset(m: &MediaClip) -> Option<&'static str> {
+    let v = m.info.video.as_ref()?;
+    if m.info.kind != MediaKind::Movie {
+        return None;
+    }
+    let pixels = u64::from(v.width) * u64::from(v.height);
+    let fps = if v.frame_rate.den > 0 { v.frame_rate.num as f64 / v.frame_rate.den as f64 } else { 0.0 };
+    let codec = v.codec.to_ascii_lowercase();
+    let hard_codec = ["hevc", "h.265", "vp9", "av1"].iter().any(|c| codec.contains(c));
+    if pixels >= 3_500_000 {
+        Some("h264_quarter")
+    } else if pixels >= 1_800_000 || fps > 31.0 || (hard_codec && pixels > 640 * 480) {
+        Some("h264_half")
+    } else {
+        None
+    }
+}
+
+/// Preferences ▸ Media ▸ Automatic proxies, after an import (see [`crate::autosave::MediaPrefs`]):
+/// a background job per preset makes light copies of the heavy videos among `items` that have no
+/// proxy yet, and proxies are turned on. `Value::Null` when there was nothing to do.
+pub fn auto_proxies(s: &mut Session, items: &[ItemId]) -> Result<Value> {
+    let wanted = match s.prefs.media.auto_proxies.as_str() {
+        "on" => true,
+        "auto" => weak_computer(),
+        _ => false,
+    };
+    if !wanted {
+        return Ok(Value::Null);
+    }
+    let mut by_preset: Vec<(&'static str, Vec<u64>)> = Vec::new();
+    for &i in items {
+        let Some(m) = s.project.item(i).and_then(|x| x.as_media()) else { continue };
+        if m.proxy.is_some() || !matches!(m.media, MediaRef::File { .. }) {
+            continue;
+        }
+        let Some(preset) = heavy_video_preset(m) else { continue };
+        match by_preset.iter_mut().find(|(p, _)| *p == preset) {
+            Some((_, list)) => list.push(i.0),
+            None => by_preset.push((preset, vec![i.0])),
+        }
+    }
+    if by_preset.is_empty() {
+        return Ok(Value::Null);
+    }
+    let mut jobs = Vec::new();
+    for (preset, list) in by_preset {
+        jobs.push(create(s, &json!({"items": list, "preset": preset}))?);
+    }
+    if !s.prefs.media.enable_proxies {
+        s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true}))?;
+    }
+    s.toast("Making light copies of the large videos so the preview plays smoothly. The export still uses the originals.");
+    Ok(json!({"jobs": jobs}))
 }
 
 /// Copy to a new file, numbering collisions without replacing another take. Open the input

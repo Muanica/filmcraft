@@ -1921,13 +1921,23 @@ fn build() -> Vec<CommandSpec> {
                     }
                 }
             }
-            let ingest = match crate::proxies::ingest(s, &item_ids) {
+            let mut ingest = match crate::proxies::ingest(s, &item_ids) {
                 Ok(v) => v,
                 Err(e) => {
                     errors.push(format!("ingest: {e}"));
                     Value::Null
                 }
             };
+            // without Ingest Settings of its own, a weak computer gets light copies of heavy videos
+            if ingest.is_null() {
+                ingest = match crate::proxies::auto_proxies(s, &item_ids) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errors.push(format!("automatic proxies: {e}"));
+                        Value::Null
+                    }
+                };
+            }
             let mut out = if !ingest.is_null() {
                 json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors, "ingest": ingest})
             } else if reports.is_empty() {
