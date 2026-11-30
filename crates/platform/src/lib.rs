@@ -32,6 +32,7 @@
 // on every system.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
+pub mod avc_out;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
 pub mod cursor;
@@ -106,7 +107,12 @@ pub fn register() -> Availability {
         static ENCODERS: std::sync::Once = std::sync::Once::new();
         // Export ▸ Hardware encoding (NVENC H.264): in front of the software encoder, taking an
         // export only when asked for and when NVENC can do it
-        ENCODERS.call_once(|| filmcraft_export::register_encoder(nvenc::export::factory));
+        // Media Foundation goes in first, so NVENC (registered after it) is tried before it: an
+        // NVIDIA card keeps NVENC, and Intel / AMD graphics encode through Media Foundation
+        ENCODERS.call_once(|| {
+            filmcraft_export::register_encoder(media_foundation::encoder_factory);
+            filmcraft_export::register_encoder(nvenc::export::factory);
+        });
         filmcraft_codecs::register_video_decoder(media_foundation_factory);
         filmcraft_codecs::hw::set_hw_backend("Media Foundation");
         Availability::Available("Media Foundation")

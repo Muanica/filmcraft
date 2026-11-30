@@ -26,11 +26,17 @@
 //! The modules that call into Windows (`gpu`, `mft`) are the FFI modules of this backend
 //! (docs/adr/0001-platform-ffi.md); this one is safe code.
 
+mod encode;
+#[allow(unsafe_code)]
+mod encoder_mft;
 #[allow(unsafe_code)]
 mod gpu;
 #[allow(unsafe_code)]
 mod mft;
 mod stream;
+
+pub use self::encode::{MfH264, encoder_factory};
+pub use self::encoder_mft::Which;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

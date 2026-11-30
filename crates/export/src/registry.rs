@@ -36,6 +36,12 @@ pub trait VideoEncoder: Send {
     fn timescale(&self) -> u32;
     fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>>;
     fn flush(&mut self) -> Result<Vec<EncodedPacket>>;
+    /// The sample entry as it is once the stream is complete, written over the one
+    /// [`VideoEncoder::sample_entry`] gave when the container was opened (MP4 / MOV), for an encoder
+    /// whose parameter sets are only known for sure from its output; `None` keeps the first.
+    fn final_sample_entry(&self) -> Option<SampleEntry> {
+        None
+    }
     /// Media start offset for an edit list (B-frame delay), in the encoder timescale.
     fn media_start(&self) -> Option<i64> {
         None

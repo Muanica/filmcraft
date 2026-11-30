@@ -114,7 +114,7 @@ impl MfApi {
         Ok(manager)
     }
 
-    fn media_type(&self) -> Result<IMFMediaType, String> {
+    pub(super) fn media_type(&self) -> Result<IMFMediaType, String> {
         let mut raw = std::ptr::null_mut();
         // SAFETY: the out-pointer refers to a live local.
         let hr = unsafe { (self.create_media_type)(&mut raw) };
@@ -122,7 +122,7 @@ impl MfApi {
     }
 
     /// An input sample holding a copy of `data`, timestamped `time`.
-    fn sample_of(&self, data: &[u8], time: i64) -> Result<IMFSample, String> {
+    pub(super) fn sample_of(&self, data: &[u8], time: i64) -> Result<IMFSample, String> {
         let len = u32::try_from(data.len()).map_err(|_| "sample is too large".to_string())?;
         let mut raw = std::ptr::null_mut();
         // SAFETY: the out-pointer refers to a live local.
@@ -150,13 +150,43 @@ impl MfApi {
         Ok(sample)
     }
 
+    /// An empty sample holding one memory buffer of `len` bytes, for an MFT that writes its output
+    /// into samples it is given.
+    pub(super) fn empty_sample(&self, len: u32) -> Result<IMFSample, String> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the out-pointer refers to a live local.
+        let hr = unsafe { (self.create_memory_buffer)(len, &mut raw) };
+        let buffer: IMFMediaBuffer = made(hr, raw, "MFCreateMemoryBuffer")?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the out-pointer refers to a live local.
+        let hr = unsafe { (self.create_sample)(&mut raw) };
+        let sample: IMFSample = made(hr, raw, "MFCreateSample")?;
+        // SAFETY: a plain COM call on live interfaces.
+        unsafe { sample.AddBuffer(&buffer) }.map_err(|e| format!("cannot add the output buffer: {e}"))?;
+        Ok(sample)
+    }
+
     /// The decoder MFTs taking input of `subtype`, hardware ones first, as activation objects.
     fn decoders(&self, subtype: GUID) -> Result<Vec<IMFActivate>, String> {
         let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype };
         let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
+        self.transforms(MFT_CATEGORY_VIDEO_DECODER, Some(&input), None, flags)
+    }
+
+    /// The MFTs of `category` taking `input` and giving `output` (either may be left open), as
+    /// activation objects, in the order Media Foundation ranks them (`flags`).
+    pub(super) fn transforms(
+        &self,
+        category: GUID,
+        input: Option<&MFT_REGISTER_TYPE_INFO>,
+        output: Option<&MFT_REGISTER_TYPE_INFO>,
+        flags: MFT_ENUM_FLAG,
+    ) -> Result<Vec<IMFActivate>, String> {
         let (mut list, mut count) = (std::ptr::null_mut::<*mut c_void>(), 0u32);
-        // SAFETY: the type info and the out-pointers refer to live locals.
-        let hr = unsafe { (self.enum_transforms)(MFT_CATEGORY_VIDEO_DECODER, flags.0 as u32, &input, std::ptr::null(), &mut list, &mut count) };
+        let (input, output) = (input.map_or(std::ptr::null(), |i| i as *const _), output.map_or(std::ptr::null(), |o| o as *const _));
+        // SAFETY: the type infos are null or refer to values the caller keeps alive for the call,
+        // and the out-pointers refer to live locals.
+        let hr = unsafe { (self.enum_transforms)(category, flags.0 as u32, input, output, &mut list, &mut count) };
         if hr.is_err() {
             return Err(format!("MFTEnumEx failed ({hr:?})"));
         }
@@ -413,7 +443,7 @@ pub fn describe(api: &MfApi, subtype: GUID) -> Vec<String> {
         .collect()
 }
 
-fn friendly_name(a: &IMFActivate) -> Option<String> {
+pub(super) fn friendly_name(a: &IMFActivate) -> Option<String> {
     // SAFETY: a plain COM call; `GetAllocatedString` returns a CoTaskMem string that the
     // returned `PWSTR` wrapper does not free, so it is freed here after copying.
     unsafe {

@@ -147,8 +147,26 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
     );
     // an odd frame size is rounded to even by the pipeline, so NVENC still takes it
     let hardware_available = filmcraft_platform::nvenc::available();
+    // without NVENC, Windows encodes in hardware through Media Foundation where the GPU has an
+    // H.264 encoder (Intel, AMD): NVENC's decline is still counted, and the pictures go to hardware
+    #[cfg(target_os = "windows")]
+    let media_foundation = !hardware_available && {
+        let cfg = filmcraft_platform::avc_out::config_for(Format::H264, 642, 360, FrameRate::FPS_24, &settings(String::new(), HardwareEncoding::Auto)).unwrap();
+        filmcraft_platform::media_foundation::MfH264::open(&cfg, filmcraft_platform::media_foundation::Which::Hardware).is_ok()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let media_foundation = false;
     let odd = run("odd.mp4", &|s| s.frame_size = Some((641, 359)));
-    assert_eq!(odd, if hardware_available { (24, 0) } else { (0, 1) });
+    assert_eq!(
+        odd,
+        if hardware_available {
+            (24, 0)
+        } else if media_foundation {
+            (24, 1)
+        } else {
+            (0, 1)
+        }
+    );
     // Off never touches the hardware encoder
     assert_eq!(run("off.mp4", &|s| s.hardware_encoding = HardwareEncoding::Off), (0, 0));
     // the decoded file of a declined export is fine

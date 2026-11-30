@@ -2,6 +2,7 @@ mod common;
 mod fallback;
 mod hardware_encode;
 mod media_foundation;
+mod mf_encode;
 mod nvenc;
 mod nvenc_export;
 mod nvenc_hevc;
