@@ -5,7 +5,9 @@
 use filmcraft_time::FrameRate;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{AudioCodec, AudioSettings, BitrateMode, ExportEffects, H264Profile, LoudnessNormalization, MxfVideoCodec, Scaling};
+use crate::settings::{
+    AudioCodec, AudioSettings, BitrateMode, ExportEffects, GpuRendering, H264Profile, HardwareEncoding, LoudnessNormalization, MxfVideoCodec, Scaling,
+};
 use crate::{ExportSettings, Format};
 
 /// A named set of export settings (`path` and `range` are left empty).
@@ -117,6 +119,9 @@ fn p(name: &str, category: &str, description: &str, settings: ExportSettings) ->
     ExportPreset { name: name.into(), category: category.into(), description: description.into(), settings, builtin: true }
 }
 
+/// The quickest built-in preset: 720p, hardware encoding and GPU rendering where available.
+pub const FAST_PRESET: &str = "Fast 720p";
+
 /// Every built-in preset, in browser order.
 pub fn builtin_presets() -> Vec<ExportPreset> {
     let ms = "Match Source";
@@ -125,6 +130,17 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
     let vertical = ExportSettings { scaling: Scaling::ScaleToFill, ..h264(Some((1080, 1920)), 12_000, 16_000) };
     vec![
         p(DEFAULT_PRESET, ms, "H.264 at the sequence's frame size and rate; bitrate adapts to the frame size (0.2 bits per pixel)", adaptive(0.2)),
+        p(
+            FAST_PRESET,
+            web,
+            "H.264 1280×720, 4 Mbps, the hardware encoder and the GPU when the computer has them: the quickest export, for computers without a strong processor",
+            ExportSettings {
+                hardware_encoding: HardwareEncoding::Auto,
+                gpu_rendering: GpuRendering::Auto,
+                audio: AudioSettings { codec: AudioCodec::Aac, sample_rate: Some(48_000), channels: 2, bitrate_kbps: 192, bits: 16, ..Default::default() },
+                ..h264(Some((1280, 720)), 4_000, 6_000)
+            },
+        ),
         p("Match Source – Adaptive Medium Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.1 bits per pixel", adaptive(0.1)),
         p("Match Source – Adaptive Low Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.05 bits per pixel", adaptive(0.05)),
         p("High Quality 1080p HD", web, "H.264 1920×1080, VBR 1 pass, 20 Mbps target, AAC 320 kbps", h264(Some((1920, 1080)), 20_000, 24_000)),

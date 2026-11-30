@@ -179,3 +179,24 @@ fn generate_without_a_transcriber() {
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
+
+/// Prepared off the session and run away from it (a worker thread in the editor), a
+/// transcription gives what `transcript.generate` gives; storing the result with `transcript.set` makes captions possible.
+#[test]
+fn prepared_transcription_runs_off_the_session() {
+    let (mut s, item, _) = session();
+    let undo = s.history.undo.len();
+    let prepared = crate::transcript::prepare(&s, &json!({"items": [item.0], "language": "pt"})).unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert!(prepared.seconds() > 0.0);
+    assert_eq!(s.history.undo.len(), undo, "preparing changes nothing");
+    let done = std::thread::spawn(move || prepared.run(&mut |_, _| true)).join().unwrap().unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].0, item);
+    assert_eq!(done[0].1.words.len(), 6);
+    let t = serde_json::to_value(&done[0].1).unwrap();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": t})).unwrap();
+    s.execute("transcript.createCaptions", json!({})).unwrap();
+    assert!(s.active_sequence().unwrap().caption_tracks.iter().any(|c| !c.captions.is_empty()));
+    assert!(crate::transcript::prepare(&s, &json!({"items": [999_999]})).is_err());
+}

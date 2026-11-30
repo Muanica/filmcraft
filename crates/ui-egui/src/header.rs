@@ -227,6 +227,14 @@ fn action_look(simple: bool) -> (&'static str, Icon) {
 fn action_clicked(app: &mut FilmcraftApp, ctx: &egui::Context, simple: bool) {
     if simple {
         app.ui.mode = crate::state::Mode::Export;
+        // the Simple workspace exports with the quickest preset unless one was chosen
+        use filmcraft_engine::export::presets::{DEFAULT_PRESET, FAST_PRESET, find_builtin};
+        if app.ui.export.preset == DEFAULT_PRESET
+            && let Some(fast) = find_builtin(FAST_PRESET)
+        {
+            app.ui.export.preset = FAST_PRESET.into();
+            app.ui.export.settings = fast.settings;
+        }
     } else {
         crate::links::open(app, ctx, crate::links::DISCORD);
     }

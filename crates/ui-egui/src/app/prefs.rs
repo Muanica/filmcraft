@@ -196,6 +196,15 @@ impl FilmcraftApp {
                     }
                     if let Some(first) = self.first_run_workspace {
                         self.set_workspace(first);
+                        // a beginner forgets to save: the Simple workspace saves the project
+                        // itself every minute (and keeps the timed copies), from the first run
+                        if first == crate::simple_bar::WORKSPACE {
+                            for (key, value) in [("autoSave.intervalMinutes", serde_json::json!(1)), ("autoSave.saveCurrentProject", serde_json::json!(true))] {
+                                if let Err(e) = self.session.execute("prefs.set", serde_json::json!({"key": key, "value": value})) {
+                                    self.ui.status = e.to_string();
+                                }
+                            }
+                        }
                     }
                 }
             }

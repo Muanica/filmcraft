@@ -52,9 +52,14 @@ const TEXT_FILL: Color32 = Color32::from_rgb(0x8e, 0x4b, 0xc9);
 const SHAPE_FILL: Color32 = Color32::from_rgb(0x1f, 0x8f, 0x8a);
 const AUDIO_FILL: Color32 = Color32::from_rgb(0x1d, 0x5e, 0x8c);
 const VIDEO_FILL: Color32 = Color32::from_rgb(0x2a, 0x3a, 0x4a);
+const EFFECT_FILL: Color32 = Color32::from_rgb(0xc0, 0x39, 0x7b);
+const CAPTION_FILL: Color32 = Color32::from_rgb(0xb8, 0x86, 0x1b);
+const CAPTION_H: f32 = 28.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Lane {
+    /// A caption track: the captions as bars with their words, above everything.
+    Captions,
     Overlay,
     Main,
     Audio,
@@ -170,6 +175,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         rows: view
             .rows
             .iter()
+            .filter(|r| r.lane != Lane::Captions)
             .map(|r| Row {
                 track: r.track,
                 kind: if r.lane == Lane::Audio { TrackKind::Audio } else { TrackKind::Video },
@@ -228,9 +234,17 @@ fn build(app: &mut FilmcraftApp, seq: &Sequence, rect: Rect, content: Rect) -> V
             }
         }
     }
+    let captions: Vec<usize> = (0..seq.caption_tracks.len()).filter(|i| !seq.caption_tracks[*i].captions.is_empty()).collect();
     let overlays: Vec<usize> = (1..seq.video_tracks.len()).rev().filter(|i| !seq.video_tracks[*i].items.is_empty()).collect();
     let audio: Vec<usize> = (0..seq.audio_tracks.len()).filter(|i| seq.audio_tracks[*i].items.iter().any(|it| !hidden.contains(&it.id))).collect();
-    let total = ZONE_H + overlays.len() as f32 * (OVERLAY_H + ROW_GAP) + MAIN_H + ROW_GAP + audio.len() as f32 * (AUDIO_H + ROW_GAP) + ZONE_H + 8.0;
+    let total = ZONE_H
+        + captions.len() as f32 * (CAPTION_H + ROW_GAP)
+        + overlays.len() as f32 * (OVERLAY_H + ROW_GAP)
+        + MAIN_H
+        + ROW_GAP
+        + audio.len() as f32 * (AUDIO_H + ROW_GAP)
+        + ZONE_H
+        + 8.0;
     let avail = content.height();
     let max_off = (total - avail).max(0.0);
     // `v_scroll` counts up from the bottom (the main track in view); its largest value shows the top
@@ -244,6 +258,9 @@ fn build(app: &mut FilmcraftApp, seq: &Sequence, rect: Rect, content: Rect) -> V
         rows.push(LaneRow { lane, track, index, rect: Rect::from_min_size(pos2(content.min.x, *y), vec2(content.width(), h)) });
         *y += h + ROW_GAP;
     };
+    for i in captions {
+        push(Lane::Captions, i, seq.caption_tracks[i].id, CAPTION_H, &mut y);
+    }
     for i in overlays {
         push(Lane::Overlay, i, seq.video_tracks[i].id, OVERLAY_H, &mut y);
     }
@@ -349,6 +366,8 @@ fn draw_playhead(app: &FilmcraftApp, p: &egui::Painter, view: &View) {
 /// What `it` is: a text, a shape, a sound, or a picture.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
+    /// An effect bar (an adjustment layer): changes what is under it.
+    Effect,
     Text,
     Shape,
     Sound,
@@ -358,6 +377,9 @@ enum Look {
 fn look(app: &FilmcraftApp, it: &TrackItem, lane: Lane) -> Look {
     if lane == Lane::Audio {
         return Look::Sound;
+    }
+    if app.session.project.item(it.item).is_some_and(|pi| matches!(pi.kind, ItemKind::AdjustmentLayer { .. })) {
+        return Look::Effect;
     }
     if it.effects.iter().any(|e| e.effect == "graphic_text") {
         return Look::Text;
@@ -378,6 +400,10 @@ fn draw_rows(app: &mut FilmcraftApp, ctx: &egui::Context, painter: &egui::Painte
     let selected: HashSet<ClipId> = app.session.state.selection.iter().copied().collect();
     let moving = moving_clip(ctx);
     for row in &view.rows {
+        if row.lane == Lane::Captions {
+            draw_captions(app, &p, view, seq, row);
+            continue;
+        }
         let track = if row.lane == Lane::Audio { seq.audio_tracks.get(row.index) } else { seq.video_tracks.get(row.index) };
         let Some(track) = track else { continue };
         p.rect_filled(row.rect, 4.0, if row.lane == Lane::Main { t.panel_bg } else { t.panel_bg.gamma_multiply(0.55) });
@@ -406,6 +432,24 @@ fn draw_rows(app: &mut FilmcraftApp, ctx: &egui::Context, painter: &egui::Painte
     }
 }
 
+/// A caption track's captions: amber bars with their words.
+fn draw_captions(app: &mut FilmcraftApp, p: &egui::Painter, view: &View, seq: &Sequence, row: &LaneRow) {
+    let Some(track) = seq.caption_tracks.get(row.index) else { return };
+    p.rect_filled(row.rect, 4.0, app.tokens.panel_bg.gamma_multiply(0.55));
+    for c in &track.captions {
+        let r =
+            Rect::from_min_max(pos2(view.x_of(c.start), row.rect.min.y), pos2(view.x_of(c.start + c.duration).max(view.x_of(c.start) + 2.0), row.rect.max.y));
+        if r.max.x < view.content.min.x || r.min.x > view.content.max.x {
+            continue;
+        }
+        let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
+        cp.rect_filled(r, 4.0, if track.enabled { CAPTION_FILL } else { CAPTION_FILL.gamma_multiply(0.4) });
+        cp.text(pos2(r.min.x + 5.0, r.center().y), Align2::LEFT_CENTER, c.text.replace('\n', " "), Tokens::ui(10.5), Color32::BLACK);
+        cp.rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_black_alpha(120)), StrokeKind::Inside);
+        app.auto.add(&format!("timeline.simple.caption.{}", c.id.0), r.intersect(view.content), &c.text);
+    }
+}
+
 /// The badge of a transition spanning `start`..`end` on the main track.
 fn transition_rect(view: &View, row: &LaneRow, start: Tick, end: Tick) -> Rect {
     let cx = (view.x_of(start) + view.x_of(end)) / 2.0;
@@ -428,6 +472,7 @@ fn draw_clip(
 ) {
     let t = app.tokens;
     let fill = match lk {
+        Look::Effect => EFFECT_FILL,
         Look::Text => TEXT_FILL,
         Look::Shape => SHAPE_FILL,
         Look::Sound => AUDIO_FILL,
@@ -453,6 +498,7 @@ fn draw_clip(
     // the name and the length, on a dark pill at the top left
     if r.width() > 26.0 {
         let icon = match lk {
+            Look::Effect => "✦  ",
             Look::Text => "T  ",
             Look::Shape => "◆  ",
             _ => "",
@@ -535,6 +581,10 @@ fn headers(app: &mut FilmcraftApp, ui: &egui::Ui, painter: &egui::Painter, view:
     let p = painter.with_clip_rect(col.intersect(painter.clip_rect()));
     let mut actions: Vec<Value> = Vec::new();
     for row in &view.rows {
+        if row.lane == Lane::Captions {
+            p.text(pos2(col.min.x + 8.0, row.rect.center().y), Align2::LEFT_CENTER, "CC", Tokens::semibold(11.0), t.text_dim);
+            continue;
+        }
         let tr = if row.lane == Lane::Audio { seq.audio_tracks.get(row.index) } else { seq.video_tracks.get(row.index) };
         let Some(tr) = tr else { continue };
         let y = row.rect.center().y;
@@ -596,7 +646,7 @@ fn hit(app: &FilmcraftApp, view: &View, seq: &Sequence, p: Pos2) -> Hit {
     if view.ruler.contains(p) {
         return Hit::Ruler;
     }
-    let Some(row) = view.row_at(p.y).filter(|r| r.rect.expand2(vec2(0.0, ROW_GAP / 2.0)).contains(p)) else { return Hit::Empty };
+    let Some(row) = view.row_at(p.y).filter(|r| r.rect.expand2(vec2(0.0, ROW_GAP / 2.0)).contains(p) && r.lane != Lane::Captions) else { return Hit::Empty };
     let track = if row.lane == Lane::Audio { seq.audio_tracks.get(row.index) } else { seq.video_tracks.get(row.index) };
     let Some(track) = track else { return Hit::Empty };
     let selected = &app.session.state.selection;
@@ -620,10 +670,19 @@ fn hit(app: &FilmcraftApp, view: &View, seq: &Sequence, p: Pos2) -> Hit {
             return Hit::AddTransition(c);
         }
     }
-    // other clips: a press selects (and a drag moves); their ends trim once they are selected
+    // other clips: their ends trim at once (no click first), the rest selects and moves
     for it in track.items.iter().filter(|i| !view.hidden.contains(&i.id)) {
-        if view.clip_rect(&row, it).contains(p) {
-            return Hit::Clip { clip: it.id, edge: None };
+        let r = view.clip_rect(&row, it);
+        if r.contains(p) {
+            let near = EDGE.min(r.width() / 4.0);
+            let edge = if p.x - r.min.x <= near {
+                Some(true)
+            } else if r.max.x - p.x <= near {
+                Some(false)
+            } else {
+                None
+            };
+            return Hit::Clip { clip: it.id, edge };
         }
     }
     Hit::Empty
@@ -697,6 +756,13 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, view: &View, seq: &Sequen
         (Some(Drag::Move { .. }), _) => ctx.set_cursor_icon(egui::CursorIcon::Grabbing),
         (None, Some(Hit::Clip { .. } | Hit::Transition(_) | Hit::AddTransition(_))) => ctx.set_cursor_icon(egui::CursorIcon::PointingHand),
         _ => {}
+    }
+    // the grip under the pointer shows before the press, on any clip
+    if let (None, Some(Hit::Clip { clip, edge: Some(head) })) = (drag, hover_hit)
+        && let Some((row, it)) = lane_of(view, seq, clip)
+    {
+        let h = handle_rect(view.clip_rect(&row, &it), head);
+        ui.painter().with_clip_rect(view.content).rect_filled(h, 3.0, Color32::from_white_alpha(210));
     }
     let mods = ui.input(|i| i.modifiers);
     let press = resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked_by(egui::PointerButton::Primary);
@@ -987,7 +1053,10 @@ fn drops(app: &mut FilmcraftApp, ui: &egui::Ui, view: &View, seq: &Sequence) {
         return;
     }
     if let Some(effect) = crate::panels::dragged_effect(ui) {
-        let Hit::Clip { clip, .. } = hit(app, view, seq, p) else { return };
+        let Hit::Clip { clip, .. } = hit(app, view, seq, p) else {
+            effect_bar_drop(app, ui, view, seq, &effect, p, released);
+            return;
+        };
         let Some((row, it)) = lane_of(view, seq, clip) else { return };
         let r = view.clip_rect(&row, &it);
         painter.rect_stroke(r, 4.0, Stroke::new(2.0, accent), StrokeKind::Inside);
@@ -1022,6 +1091,49 @@ fn drops(app: &mut FilmcraftApp, ui: &egui::Ui, view: &View, seq: &Sequence) {
     }
 }
 
+/// A video effect dropped where there is no clip: a new effect bar there, over the clips.
+fn effect_bar_drop(app: &mut FilmcraftApp, ui: &egui::Ui, view: &View, seq: &Sequence, effect: &str, p: Pos2, released: bool) {
+    if !filmcraft_project::find_effect(effect).is_some_and(|d| d.kind == filmcraft_project::EffectKind::Video) {
+        return;
+    }
+    if view.row_at(p.y).is_some_and(|r| matches!(r.lane, Lane::Audio | Lane::Captions)) || view.bottom_zone.contains(p) {
+        return;
+    }
+    let time = seq.settings.frame_rate.snap(view.tick_at(p.x));
+    let w = (3.0 * view.pps) as f32;
+    let row = view.row_at(p.y).filter(|r| r.lane == Lane::Overlay);
+    let band = row.map_or(view.top_zone, |r| r.rect);
+    ui.painter().with_clip_rect(view.content).rect_filled(
+        Rect::from_min_size(pos2(view.x_of(time), band.min.y + 2.0), vec2(w, band.height() - 4.0)),
+        4.0,
+        EFFECT_FILL.gamma_multiply(0.6),
+    );
+    if released {
+        let free = row.and_then(|r| seq.video_tracks.get(r.index)).filter(|t| {
+            let range = filmcraft_time::TimeRange::new(time, Tick::from_seconds_f64(3.0));
+            !t.items.iter().any(|i| i.range().overlaps(&range))
+        });
+        add_effect_bar(app, effect, time, free.map(|t| t.id));
+        crate::panels::clear_drag(ui);
+    }
+}
+
+/// Add an effect bar for `effect` at `time` (on `track`, or the first free track above the clips),
+/// with the starting values the Simple workspace gives effects.
+pub(crate) fn add_effect_bar(app: &mut FilmcraftApp, effect: &str, time: Tick, track: Option<TrackId>) {
+    let mut params = json!({"effect": effect, "time": time.0});
+    if let Some(t) = track {
+        params["track"] = json!(t.0);
+    }
+    if let Some(v) = crate::simple_fx::apply_params(app, effect, None).get("values") {
+        params["values"] = v.clone();
+    }
+    match app.session.execute("timeline.addEffectBar", params) {
+        Ok(_) => app.ui.timeline.v_scroll = f32::MAX,
+        Err(e) => app.ui.status = e.to_string(),
+    }
+}
+
 fn is_audio_only(app: &FilmcraftApp, item: filmcraft_project::ItemId) -> bool {
     app.session.project.item(item).is_some_and(|pi| match &pi.kind {
         ItemKind::Media(m) => m.info.video.is_none() && !m.info.audio_streams.is_empty(),
@@ -1047,7 +1159,7 @@ fn media_target(app: &FilmcraftApp, view: &View, seq: &Sequence, items: &[filmcr
             let free = seq.video_tracks.get(r.index).is_some_and(|t| !t.items.iter().any(|i| i.range().overlaps(&range)));
             Some(if free { Target::Track { track: r.track, time } } else { Target::New { audio: false, time } })
         }
-        Some(r) if r.lane == Lane::Audio => None,
+        Some(r) if matches!(r.lane, Lane::Audio | Lane::Captions) => None,
         _ => {
             let main = seq.video_tracks.first()?;
             let mut others: Vec<&TrackItem> = main.items.iter().collect();

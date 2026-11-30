@@ -58,6 +58,7 @@ pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
 pub mod slip;
+pub mod sound_library;
 pub mod source_monitor;
 pub mod still_migration;
 pub mod sync;

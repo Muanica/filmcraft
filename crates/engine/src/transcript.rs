@@ -145,12 +145,55 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
     filmcraft_speech::load(&dir, model).map_err(speech_err)
 }
 
-fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+/// A transcription read off the session (the recogniser, the options, each item's audio) to run
+/// away from it: [`Prepared::run`] does the slow part and touches no session, so a host can run it
+/// on a worker thread while the editor stays usable, then store the results with `transcript.set`.
+pub struct Prepared {
+    transcriber: Arc<dyn Transcriber>,
+    opts: Options,
+    items: Vec<(ItemId, Vec<f32>)>,
+    /// Items with no audio to read.
+    pub skipped: Vec<ItemId>,
+}
+
+impl Prepared {
+    /// How many items have audio to transcribe.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether no item has audio to transcribe.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Seconds of audio to transcribe, all items together.
+    pub fn seconds(&self) -> f64 {
+        self.items.iter().map(|(_, a)| a.len() as f64 / f64::from(filmcraft_speech::SAMPLE_RATE)).sum()
+    }
+
+    /// Transcribe every item. `progress` gets the fraction done (0 to 1, over all items) and a
+    /// stage name, and returns `false` to stop.
+    pub fn run(self, progress: &mut dyn FnMut(f32, &str) -> bool) -> std::result::Result<Vec<(ItemId, Transcript)>, String> {
+        let n = self.items.len().max(1) as f32;
+        let mut out = Vec::new();
+        for (k, (item, audio)) in self.items.iter().enumerate() {
+            let mut each = |f: f32, stage: &str| progress((k as f32 + f.clamp(0.0, 1.0)) / n, stage);
+            let mut tr = self.transcriber.transcribe(audio, &self.opts, &mut each).map_err(|e| e.to_string())?;
+            tr.normalize();
+            out.push((*item, tr));
+        }
+        Ok(out)
+    }
+}
+
+/// Read what `transcript.generate` with `p` would transcribe, without transcribing it.
+pub fn prepare(s: &Session, p: &Value) -> Result<Prepared> {
     let items = targets(s, p);
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
-    let t = transcriber(s, p)?;
+    let transcriber = transcriber(s, p)?;
     // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling
     let ma = &s.prefs.media_analysis;
     let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
@@ -162,20 +205,24 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
-    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    let mut audio = Vec::new();
     let mut skipped = Vec::new();
     for item in items {
-        let Some(audio) = item_audio(s, item) else {
-            skipped.push(item.0);
-            continue;
-        };
-        let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
-        tr.normalize();
-        done.push((item, tr));
+        match item_audio(s, item) {
+            Some(a) => audio.push((item, a)),
+            None => skipped.push(item),
+        }
     }
-    if done.is_empty() {
+    if audio.is_empty() {
         return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
     }
+    Ok(Prepared { transcriber, opts, items: audio, skipped })
+}
+
+fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+    let prepared = prepare(s, p)?;
+    let skipped: Vec<u64> = prepared.skipped.iter().map(|i| i.0).collect();
+    let done = prepared.run(&mut |_, _| true).map_err(EngineError::Other)?;
     let report: Vec<Value> = done
         .iter()
         .map(|(i, t)| json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source}))

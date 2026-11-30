@@ -3364,6 +3364,15 @@ fn build() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "timeline.addEffectBar",
+            "Add Effect Bar",
+            [],
+            None,
+            r#"{"effect":"gaussian_blur|…","time":ticks?,"seconds":f64=3,"track":"new"|id?,"values":{}?} (an adjustment layer named after the effect, on a free video track above the clips (or `track`), with the effect applied: it changes everything under it for its time; one undo step)"#,
+            has_seq,
+            add_effect_bar
+        ),
+        cmd!(
             "timeline.magnetic",
             "Edit on the Main Track",
             [],
@@ -4324,6 +4333,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
+    v.extend(crate::sound_library::commands());
     v.extend(crate::panels::commands());
     v.extend(crate::scopes::commands());
     v.extend(crate::remix::commands());
@@ -5137,6 +5147,47 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
 }
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").
+/// `timeline.addEffectBar`: an effect as its own clip on the timeline, as phone editors show one:
+/// an adjustment layer named after the effect, placed over the clips, carrying the effect.
+fn add_effect_bar(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "timeline.addEffectBar";
+    let effect = str_p(p, "effect").ok_or_else(|| bad(CMD, "need `effect`"))?.to_string();
+    let def = filmcraft_project::find_effect(&effect).ok_or_else(|| bad(CMD, format!("no effect `{effect}`")))?;
+    if def.kind != filmcraft_project::EffectKind::Video {
+        return Err(bad(CMD, format!("`{}` is not a video effect", def.name)));
+    }
+    let seconds = f64_p(p, "seconds").unwrap_or(3.0);
+    if !(seconds.is_finite() && seconds > 0.0) {
+        return Err(bad(CMD, "`seconds` must be more than 0"));
+    }
+    let time = p.get("time").and_then(Value::as_i64).map_or_else(|| s.playhead(), Tick);
+    let range = TimeRange::new(time, Tick::from_seconds_f64(seconds));
+    // the first video track above the main one that is free for the bar's time, else a new one
+    let track = match p.get("track") {
+        Some(t) if !t.is_null() => t.clone(),
+        _ => s
+            .active_sequence()
+            .and_then(|q| q.video_tracks.iter().skip(1).find(|t| !t.locked && !t.items.iter().any(|i| i.range().overlaps(&range))).map(|t| json!(t.id.0)))
+            .unwrap_or_else(|| json!("new")),
+    };
+    let name = def.name.to_string();
+    let values = p.get("values").cloned();
+    s.edit_group("Add Effect Bar", |s| {
+        let item = s.execute("file.newAdjustmentLayer", json!({"seconds": seconds}))?["item"].clone();
+        let placed = s.execute("timeline.place", json!({"item": item, "track": track, "time": time.0}))?;
+        let clip =
+            placed["clips"].as_array().and_then(|c| c.first()).cloned().ok_or_else(|| EngineError::Other("the effect bar could not be placed".into()))?;
+        s.execute("clip.rename", json!({"clip": clip, "name": name}))?;
+        let mut apply = json!({"clips": [clip], "effect": effect});
+        if let Some(v) = values {
+            apply["values"] = v;
+        }
+        s.execute("effects.apply", apply)?;
+        s.execute("timeline.select", json!({"clips": [clip]}))?;
+        Ok(json!({"clip": clip, "item": item}))
+    })
+}
+
 /// `timeline.magnetic`: a magnetic main track. Runs `command` (any edit: a delete, a trim, a move,
 /// a placement) and closes every gap the main track then has, moving the clips linked to its
 /// clips by the same amounts, all as one undo step named after the command.

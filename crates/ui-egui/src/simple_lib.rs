@@ -35,10 +35,11 @@ const GAP: f32 = 8.0;
 const DRAG_PREFIX: &str = "simple:";
 
 /// (id, label, icon). The label is the English source text, translated where drawn.
-const CATEGORIES: [(&str, &str, Icon); 8] = [
+const CATEGORIES: [(&str, &str, Icon); 9] = [
     ("media", "Media", Icon::Film),
     ("audio", "Audio", Icon::Audio),
     ("text", "Text", Icon::Type),
+    ("stickers", "Stickers", Icon::Star),
     ("shapes", "Shapes", Icon::Square),
     ("effects", "Effects", Icon::Fx),
     ("transitions", "Transitions", Icon::Slide),
@@ -159,6 +160,99 @@ const SHAPES: [Shape; 7] = [
     Shape { id: "line", label: "Line", shape: "rectangle", size: [800.0, 16.0], fill: Color32::WHITE, sides: None, radius: None },
 ];
 
+/// A sticker: a drawn outline with a bright fill and a white edge (or a dark one on white).
+struct Sticker {
+    id: &'static str,
+    label: &'static str,
+    fill: Color32,
+    edge: Color32,
+    /// The outline, in a box from -1 to 1, y down.
+    points: fn() -> Vec<[f32; 2]>,
+}
+
+fn star() -> Vec<[f32; 2]> {
+    (0..10)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+            let r = if i % 2 == 0 { 1.0 } else { 0.45 };
+            [a.cos() * r, a.sin() * r + 0.05]
+        })
+        .collect()
+}
+
+fn heart() -> Vec<[f32; 2]> {
+    (0..48)
+        .map(|i| {
+            let t = i as f32 / 48.0 * std::f32::consts::TAU;
+            let x = 16.0 * t.sin().powi(3);
+            let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+            [x / 17.0, -y / 17.0 + 0.1]
+        })
+        .collect()
+}
+
+fn arrow() -> Vec<[f32; 2]> {
+    vec![[-1.0, -0.3], [0.2, -0.3], [0.2, -0.75], [1.0, 0.0], [0.2, 0.75], [0.2, 0.3], [-1.0, 0.3]]
+}
+
+fn bubble() -> Vec<[f32; 2]> {
+    // a rounded box with a tail at the bottom left
+    let (w, h, r) = (1.0f32, 0.62f32, 0.3f32);
+    let mut pts = Vec::new();
+    let corner = |cx: f32, cy: f32, a0: f32, pts: &mut Vec<[f32; 2]>| {
+        for k in 0..=6 {
+            let a = a0 + k as f32 / 6.0 * std::f32::consts::FRAC_PI_2;
+            pts.push([cx + a.cos() * r, cy + a.sin() * r]);
+        }
+    };
+    let top = -h - 0.1;
+    corner(w - r, top + r, -std::f32::consts::FRAC_PI_2, &mut pts);
+    corner(w - r, h - 0.1 - r, 0.0, &mut pts);
+    pts.extend([[-0.25, h - 0.1], [-0.6, 1.0], [-0.55, h - 0.1]]);
+    corner(-w + r, h - 0.1 - r, std::f32::consts::FRAC_PI_2, &mut pts);
+    corner(-w + r, top + r, std::f32::consts::PI, &mut pts);
+    pts
+}
+
+fn bolt() -> Vec<[f32; 2]> {
+    vec![[0.15, -1.0], [-0.55, 0.1], [-0.05, 0.1], [-0.25, 1.0], [0.55, -0.15], [0.05, -0.15], [0.35, -1.0]]
+}
+
+fn check() -> Vec<[f32; 2]> {
+    vec![[-1.0, 0.05], [-0.7, -0.25], [-0.3, 0.2], [0.75, -0.85], [1.0, -0.55], [-0.3, 0.8]]
+}
+
+fn plus() -> Vec<[f32; 2]> {
+    let (a, b) = (0.3, 1.0);
+    vec![[-a, -b], [a, -b], [a, -a], [b, -a], [b, a], [a, a], [a, b], [-a, b], [-a, a], [-b, a], [-b, -a], [-a, -a]]
+}
+
+fn sparkle() -> Vec<[f32; 2]> {
+    (0..8)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::FRAC_PI_4;
+            let r = if i % 2 == 0 { 1.0 } else { 0.22 };
+            [a.cos() * r, a.sin() * r]
+        })
+        .collect()
+}
+
+const STICKERS: [Sticker; 8] = [
+    Sticker { id: "star", label: "Star", fill: Color32::from_rgb(0xff, 0xd0, 0x1f), edge: Color32::WHITE, points: star },
+    Sticker { id: "heart", label: "Heart", fill: Color32::from_rgb(0xff, 0x3b, 0x5c), edge: Color32::WHITE, points: heart },
+    Sticker { id: "arrow", label: "Arrow", fill: Color32::from_rgb(0xff, 0x8a, 0x00), edge: Color32::WHITE, points: arrow },
+    Sticker { id: "bubble", label: "Speech bubble", fill: Color32::WHITE, edge: Color32::from_rgb(0x20, 0x20, 0x20), points: bubble },
+    Sticker { id: "bolt", label: "Lightning", fill: Color32::from_rgb(0xff, 0xe0, 0x3a), edge: Color32::from_rgb(0x20, 0x20, 0x20), points: bolt },
+    Sticker { id: "check", label: "Tick", fill: Color32::from_rgb(0x2e, 0xcc, 0x71), edge: Color32::WHITE, points: check },
+    Sticker { id: "plus", label: "Plus", fill: Color32::from_rgb(0x2f, 0x80, 0xed), edge: Color32::WHITE, points: plus },
+    Sticker { id: "sparkle", label: "Sparkle", fill: Color32::from_rgb(0x9b, 0xe7, 0xff), edge: Color32::WHITE, points: sparkle },
+];
+
+/// A sound of the library (`filmcraft_engine::sound_library`): id, label, music or effect.
+fn sounds() -> impl Iterator<Item = (&'static str, &'static str, &'static str, f32)> {
+    filmcraft_engine::sound_library::SOUNDS.into_iter()
+}
+
 /// Where a text or shape goes.
 #[derive(Clone, Copy, Debug)]
 pub enum Spot {
@@ -194,7 +288,24 @@ pub fn place(session: &mut filmcraft_engine::Session, what: &str, spot: Spot) ->
         Spot::Picture(p) => p,
         _ => [w / 2.0, h / 2.0],
     };
-    let (command, props) = if let Some(id) = what.strip_prefix("text:") {
+    if let Some(id) = what.strip_prefix("sound:") {
+        let mut q = json!({"sound": id});
+        if let Spot::Timeline { time, .. } = spot {
+            q["time"] = json!(time.0);
+        }
+        let out = session.execute("library.addSound", q).map_err(|e| e.to_string())?;
+        return Ok((out["clips"][0].as_u64().unwrap_or(0), 0));
+    }
+    let (command, props) = if let Some(id) = what.strip_prefix("sticker:") {
+        let st = STICKERS.iter().find(|s| s.id == id).ok_or_else(|| format!("unknown sticker `{id}`"))?;
+        let half = 160.0;
+        let points: Vec<[f64; 2]> = (st.points)().iter().map(|p| [f64::from(p[0]) * half, f64::from(p[1]) * half]).collect();
+        params["shape"] = json!("path");
+        params["points"] = json!(points);
+        params["size"] = json!([half * 2.0, half * 2.0]);
+        params["position"] = json!(centre);
+        ("graphics.newShape", json!({"fill_color": hex(st.fill), "stroke": true, "stroke_color": hex(st.edge), "stroke_width": 10.0}))
+    } else if let Some(id) = what.strip_prefix("text:") {
         let style = TEXT_STYLES.iter().find(|s| s.id == id).ok_or_else(|| format!("unknown text style `{id}`"))?;
         params["text"] = json!(tl!("Your text"));
         params["size"] = json!(style.size);
@@ -224,12 +335,18 @@ pub fn place(session: &mut filmcraft_engine::Session, what: &str, spot: Spot) ->
     if props.as_object().is_some_and(|o| !o.is_empty()) {
         session.execute("graphics.set", json!({"clip": clip, "layer": layer, "props": props})).map_err(|e| e.to_string())?;
     }
+    // a sticker's clip carries the sticker's name, not "Shape"
+    if let Some(st) = what.strip_prefix("sticker:").and_then(|id| STICKERS.iter().find(|s| s.id == id)) {
+        session.execute("clip.rename", json!({"clip": clip, "name": crate::i18n::t(st.label)})).map_err(|e| e.to_string())?;
+    }
     session.execute("graphics.selectLayer", json!({"clip": clip, "layers": [layer]})).map_err(|e| e.to_string())?;
     Ok((clip, layer))
 }
 
 fn place_ui(app: &mut FilmcraftApp, what: &str, spot: Spot) {
     match place(&mut app.session, what, spot) {
+        // a sound goes on the audio tracks at the bottom: show the bottom
+        Ok(_) if what.starts_with("sound:") => app.ui.timeline.v_scroll = 0.0,
         // a new graphic goes on a track above the others: scroll the Timeline's video tracks to
         // the top, where it is (the layout clamps the scroll to its largest value)
         Ok(_) => app.ui.timeline.v_scroll = f32::MAX,
@@ -240,6 +357,8 @@ fn place_ui(app: &mut FilmcraftApp, what: &str, spot: Spot) {
 /// The library: the category tabs over the chosen category.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
+    // a caption job that finished while another category was open
+    crate::simple_captions::poll(app, &ui.ctx().clone());
     let tabs = Rect::from_min_size(rect.min, vec2(rect.width(), TAB_H));
     ui.painter().rect_filled(tabs, 0.0, t.header_bg);
     let n = CATEGORIES.len() as f32;
@@ -257,7 +376,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         let color = if active { t.accent } else { t.text };
         icons::paint(ui.painter(), Rect::from_center_size(pos2(r.center().x, r.min.y + 15.0), vec2(20.0, 20.0)), icon, color);
-        ui.painter().text(pos2(r.center().x, r.max.y - 10.0), Align2::CENTER_CENTER, shown, Tokens::ui(11.5), color);
+        // a long name gets a smaller type so it stays inside its tab
+        let wide = ui.painter().layout_no_wrap(shown.to_string(), Tokens::ui(11.5), color).size().x;
+        let px = if wide > r.width() - 2.0 { (11.5 * (r.width() - 2.0) / wide).max(8.5) } else { 11.5 };
+        ui.painter().text(pos2(r.center().x, r.max.y - 10.0), Align2::CENTER_CENTER, shown, Tokens::ui(px), color);
         crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
         if resp.clicked() {
             choose(app, id);
@@ -268,12 +390,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("simple-lib", app.ui.simple_category.as_str())));
     child.set_clip_rect(body.intersect(ui.clip_rect()));
     match app.ui.simple_category.as_str() {
-        "audio" => crate::panels::effects::show(app, &mut child, body),
+        "audio" => audio_tiles(app, &mut child, body),
+        "stickers" => sticker_tiles(app, &mut child, body),
         "text" => text_tiles(app, &mut child, body),
         "shapes" => shape_tiles(app, &mut child, body),
         "effects" => effect_grid(app, &mut child, body, EffectKind::Video),
         "transitions" => effect_grid(app, &mut child, body, EffectKind::VideoTransition),
-        "captions" => crate::panels::text::show(app, &mut child, body),
+        "captions" => crate::simple_captions::show(app, &mut child, body),
         "color" => crate::panels::lumetri::show(app, &mut child, body),
         _ => media(app, &mut child, body),
     }
@@ -422,6 +545,12 @@ fn effect_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, kind: Effe
 /// Apply effect or transition `id` to the selected clips, or else to the top clip at the playhead.
 fn apply_effect(app: &mut FilmcraftApp, id: &str) {
     let is_transition = filmcraft_project::find_effect(id).is_some_and(|d| matches!(d.kind, EffectKind::VideoTransition | EffectKind::AudioTransition));
+    // with no clip selected, a video effect becomes its own bar at the playhead, over the clips
+    if !is_transition && app.session.state.selection.is_empty() && filmcraft_project::find_effect(id).is_some_and(|d| d.kind == EffectKind::Video) {
+        let t = app.session.playhead();
+        crate::panels::timeline::simple::add_effect_bar(app, id, t, None);
+        return;
+    }
     let clips = if is_transition || !app.session.state.selection.is_empty() { None } else { clip_at_playhead(app).map(|c| json!([c])) };
     let params = crate::simple_fx::apply_params(app, id, clips);
     match app.session.execute("effects.apply", params) {
@@ -495,6 +624,117 @@ fn text_tiles(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     );
     if let Some(id) = chosen {
         place_ui(app, &format!("text:{id}"), Spot::Playhead);
+    }
+}
+
+/// The stickers category.
+fn sticker_tiles(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let t = app.tokens;
+    let size = vec2(TILE_W, PIC_H + LABEL_H);
+    let mut chosen: Option<&'static str> = None;
+    scrolling(
+        ui,
+        rect,
+        "simple-sticker-grid",
+        |w| grid(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 0.0)), size, STICKERS.len()).1,
+        |ui, area| {
+            let (rects, _) = grid(area, size, STICKERS.len());
+            for (s, r) in STICKERS.iter().zip(rects) {
+                let resp = ui.interact(r, egui::Id::unique(("simple-sticker", s.id)), Sense::click_and_drag());
+                let name = crate::i18n::t(s.label);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                app.auto.add_response(&format!("simple.sticker.{}", s.id), &resp, name);
+                let pic = Rect::from_min_size(r.min, vec2(r.width(), PIC_H));
+                let p = ui.painter();
+                p.rect_filled(pic, 6.0, Color32::from_gray(0x3a));
+                let k = pic.height() * 0.38;
+                let pts: Vec<egui::Pos2> = (s.points)().iter().map(|q| pic.center() + vec2(q[0] * k, q[1] * k)).collect();
+                fill_outline(p, &pts, s.fill);
+                p.add(egui::Shape::closed_line(pts, Stroke::new(2.0, s.edge)));
+                p.rect_stroke(
+                    pic,
+                    6.0,
+                    Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, if resp.hovered() { t.accent } else { t.field_border }),
+                    StrokeKind::Inside,
+                );
+                p.text(pos2(r.center().x, pic.max.y + 12.0), Align2::CENTER_CENTER, name, Tokens::ui(11.0), t.text);
+                crate::dock::paint_widget_focus(p, &resp, &t);
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    crate::panels::start_drag_template(ui, &format!("{DRAG_PREFIX}sticker:{}", s.id), name);
+                }
+                if resp.clicked() {
+                    chosen = Some(s.id);
+                }
+            }
+        },
+    );
+    if let Some(id) = chosen {
+        place_ui(app, &format!("sticker:{id}"), Spot::Playhead);
+    }
+}
+
+/// Fill an outline that may bend inwards (a star, a heart): triangles from its centre, which holds
+/// for the stickers' outlines, all of which see every edge from their centre.
+fn fill_outline(p: &egui::Painter, pts: &[egui::Pos2], fill: Color32) {
+    if pts.len() < 3 {
+        return;
+    }
+    let c = pts.iter().fold(egui::Vec2::ZERO, |a, q| a + q.to_vec2()) / pts.len() as f32;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(c.to_pos2(), fill);
+    for q in pts {
+        mesh.colored_vertex(*q, fill);
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// The audio category: music and sound effects made by FilmCraft (no internet needed), then the
+/// audio effects.
+fn audio_tiles(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let t = app.tokens;
+    let size = vec2(TILE_W, 46.0);
+    let all: Vec<_> = sounds().collect();
+    let (rects, h) = grid(Rect::from_min_size(rect.min + vec2(0.0, 22.0), vec2(rect.width(), 0.0)), size, all.len());
+    ui.painter().text(rect.min + vec2(10.0, 14.0), Align2::LEFT_CENTER, tl!("Music and sounds"), Tokens::semibold(12.0), t.text);
+    let mut chosen: Option<&'static str> = None;
+    for ((id, label, kind, secs), r) in all.iter().zip(rects) {
+        let resp = ui.interact(r, egui::Id::unique(("simple-sound", *id)), Sense::click_and_drag());
+        let name = crate::i18n::t(label);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        app.auto.add_response(&format!("simple.sound.{id}"), &resp, name);
+        let p = ui.painter();
+        p.rect_filled(r, 6.0, if *kind == "music" { Color32::from_rgb(0x1d, 0x5e, 0x8c) } else { Color32::from_rgb(0x2b, 0x4a, 0x3a) });
+        icons::paint(
+            p,
+            Rect::from_min_size(r.min + vec2(8.0, 13.0), vec2(18.0, 18.0)),
+            if *kind == "music" { Icon::Audio } else { Icon::Sparkle },
+            Color32::WHITE,
+        );
+        p.text(r.min + vec2(32.0, 16.0), Align2::LEFT_CENTER, name, Tokens::semibold(11.5), Color32::WHITE);
+        let dur = if *secs >= 1.0 { format!("{:.0} s", secs) } else { format!("{secs:.1} s") };
+        p.text(r.min + vec2(32.0, 32.0), Align2::LEFT_CENTER, dur, Tokens::ui(10.0), Color32::from_white_alpha(190));
+        p.rect_stroke(r, 6.0, Stroke::new(if resp.hovered() { 2.0 } else { 0.0 }, t.accent), StrokeKind::Inside);
+        crate::dock::paint_widget_focus(p, &resp, &t);
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            crate::panels::start_drag_template(ui, &format!("{DRAG_PREFIX}sound:{id}"), name);
+        }
+        if resp.clicked() {
+            chosen = Some(id);
+        }
+    }
+    if let Some(id) = chosen {
+        place_ui(app, &format!("sound:{id}"), Spot::Playhead);
+    }
+    // the audio effects under the sounds
+    let rest = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 22.0 + h + 6.0), rect.max);
+    if rest.height() > 60.0 {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt("simple-audio-fx"));
+        child.set_clip_rect(rest.intersect(ui.clip_rect()));
+        crate::panels::effects::show(app, &mut child, rest);
     }
 }
 

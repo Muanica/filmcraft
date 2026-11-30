@@ -392,6 +392,30 @@ fn magnetic_reorder_moves_a_clip_and_its_sound() {
 }
 
 #[test]
+fn an_effect_bar_is_a_named_adjustment_clip_above_the_main_track() {
+    let mut s = demo();
+    let undo = s.history.undo.len();
+    let t = Tick::from_seconds_f64(1.0);
+    let out = s.execute("timeline.addEffectBar", json!({"effect": "gaussian_blur", "time": t.0, "seconds": 2.0, "values": {"blurriness": 30.0}})).unwrap();
+    let clip = filmcraft_project::ClipId(out["clip"].as_u64().unwrap());
+    let q = s.active_sequence().unwrap();
+    let (track, it) = q.find_item(clip).unwrap();
+    assert_ne!(q.video_tracks[0].id, track, "never on the main track");
+    assert!(q.video_tracks.iter().any(|v| v.id == track), "on a video track");
+    // placing snaps to the frame grid: at the time asked, give or take a frame
+    assert!(it.start >= t && it.start.0 - t.0 < Tick::from_seconds_f64(0.05).0, "at the time asked");
+    assert_eq!(it.name, "Gaussian Blur");
+    assert!(it.effects.iter().any(|e| e.effect == "gaussian_blur" && e.params["blurriness"].value == filmcraft_project::ParamValue::Float(30.0)));
+    assert!(matches!(s.project.item(it.item).unwrap().kind, filmcraft_project::ItemKind::AdjustmentLayer { .. }));
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    // a second bar over the same time goes on another track instead of covering the first
+    let out2 = s.execute("timeline.addEffectBar", json!({"effect": "gaussian_blur", "time": t.0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_ne!(q.find_item(filmcraft_project::ClipId(out2["clip"].as_u64().unwrap())).unwrap().0, track);
+    assert!(s.execute("timeline.addEffectBar", json!({"effect": "cross_dissolve"})).is_err(), "transitions are not bars");
+}
+
+#[test]
 fn effects_apply_takes_starting_values() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
