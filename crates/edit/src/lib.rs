@@ -24,9 +24,9 @@ pub mod through;
 pub mod transcript;
 pub mod transitions;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{AudioChannels, ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -197,12 +197,65 @@ pub fn close_gaps_with_links(seq: &mut Sequence, track: TrackId) -> Result<usize
     Ok(closed)
 }
 
+/// Move the clips `ids` off a track where they overlap a clip that is not among them, each onto
+/// another unlocked track of its kind where its time is free, or onto a new track: what was
+/// already there is kept whole, and plays together with them. Returns how many moved aside.
+pub fn set_aside_overlaps(seq: &mut Sequence, ids: &HashSet<ClipId>, ctx: &mut EditCtx) -> usize {
+    let mut aside: Vec<(TrackKind, AudioChannels, TrackItem)> = Vec::new();
+    for t in seq.all_tracks_mut() {
+        let clashing: Vec<ClipId> = t
+            .items
+            .iter()
+            .filter(|i| ids.contains(&i.id) && t.items.iter().any(|o| !ids.contains(&o.id) && o.range().overlaps(&i.range())))
+            .map(|i| i.id)
+            .collect();
+        if clashing.is_empty() {
+            continue;
+        }
+        let (kind, channels) = (t.kind, t.channels);
+        t.items.retain(|i| {
+            if clashing.contains(&i.id) {
+                aside.push((kind, channels, i.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        remove_orphan_transitions(t);
+    }
+    let n = aside.len();
+    for (kind, channels, it) in aside {
+        let free = seq.tracks(kind).iter().position(|t| !t.locked && track_range_empty(t, it.range()));
+        let i = free.unwrap_or_else(|| {
+            let tracks = seq.tracks_mut(kind);
+            let prefix = if kind == TrackKind::Video { "Video" } else { "Audio" };
+            let mut tr = Track::new(TrackId(ctx.alloc()), kind, format!("{prefix} {}", tracks.len() + 1));
+            tr.channels = channels;
+            tracks.push(tr);
+            tracks.len() - 1
+        });
+        place(&mut seq.tracks_mut(kind)[i], it);
+    }
+    n
+}
+
 /// Lay the clips of `track` out back to back from the start in the order `order` gives (every
 /// clip of the track, each once), as reordering a magnetic main track does. Each clip's linked
 /// clips on other tracks move by the same amount as it; a transition between two clips that stay
 /// side by side moves with their cut, and one between clips that no longer meet is dropped.
 /// Refused, with nothing changed, when a linked clip would land on another clip of its track.
 pub fn arrange_track(seq: &mut Sequence, track: TrackId, order: &[ClipId]) -> Result<()> {
+    arrange(seq, track, order, None)
+}
+
+/// [`arrange_track`], except that a linked clip landing on another clip of its track is not
+/// refused: it goes to another track of its kind where its time is free, or to a new one
+/// ([`set_aside_overlaps`]), so the sound already there (music, voice-over) stays whole.
+pub fn arrange_track_setting_aside(seq: &mut Sequence, track: TrackId, order: &[ClipId], ctx: &mut EditCtx) -> Result<()> {
+    arrange(seq, track, order, Some(ctx))
+}
+
+fn arrange(seq: &mut Sequence, track: TrackId, order: &[ClipId], aside: Option<&mut EditCtx>) -> Result<()> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
         return Err(EditError::Locked);
@@ -264,10 +317,20 @@ pub fn arrange_track(seq: &mut Sequence, track: TrackId, order: &[ClipId]) -> Re
         }
         if moved {
             t.sort();
-            if t.items.windows(2).any(|w| w[0].end() > w[1].start) {
+            if aside.is_none() && t.items.windows(2).any(|w| w[0].end() > w[1].start) {
                 return Err(EditError::Other(format!("the sound on {} would land on another clip", track_label(seq, t.id))));
             }
         }
+    }
+    if let Some(ctx) = aside {
+        let linked: HashSet<ClipId> = work
+            .all_tracks()
+            .filter(|t| t.id != track)
+            .flat_map(|t| t.items.iter())
+            .filter(|i| i.link.is_some_and(|l| link_delta.get(&l).is_some_and(|d| d.0 != 0)))
+            .map(|i| i.id)
+            .collect();
+        set_aside_overlaps(&mut work, &linked, ctx);
     }
     *seq = work;
     Ok(())

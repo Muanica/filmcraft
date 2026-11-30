@@ -1511,3 +1511,72 @@ fn a_frame_hold_on_its_own_track_leaves_other_tracks_alone() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(untouched(&s), others);
 }
+
+/// The demo with a voice-over on A1 where Aurora's own sound was: Aurora's sound deleted, the
+/// music cut to fit that gap and moved there. Returns the voice-over's id.
+fn demo_with_voice_over_on_a1() -> (Session, u64) {
+    let mut s = demo();
+    let q = s.active_sequence().unwrap();
+    let a1 = q.audio_tracks[0].id;
+    let aurora_sound = q.audio_tracks[0].items[1].clone();
+    let music = q.audio_tracks[1].items[0].clone();
+    s.execute("timeline.delete", json!({"clips": [aurora_sound.id.0]})).unwrap();
+    let cut = aurora_sound.duration - music.duration;
+    s.execute("timeline.trim", json!({"clip": music.id.0, "edge": "out", "mode": "regular", "delta": cut.0})).unwrap();
+    s.execute("timeline.move", json!({"moves": [{"clip": music.id.0, "track": a1.0, "time": aurora_sound.start.0}]})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert!(q.audio_tracks[0].item(music.id).is_some_and(|i| i.start == aurora_sound.start && i.duration == aurora_sound.duration));
+    (s, music.id.0)
+}
+
+/// Where the clip is: (track, start, duration).
+fn spot(s: &Session, clip: u64) -> (filmcraft_project::TrackId, Tick, Tick) {
+    let (t, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+    (t, it.start, it.duration)
+}
+
+/// Every track holds its clips one after another, and each main-track clip's sound starts with it.
+fn in_sync_without_overlaps(s: &Session) {
+    let q = s.active_sequence().unwrap();
+    for t in q.all_tracks() {
+        let mut r: Vec<(Tick, Tick)> = t.items.iter().map(|i| (i.start, i.end())).collect();
+        r.sort();
+        assert!(r.windows(2).all(|w| w[0].1 <= w[1].0), "{:?} has overlapping clips", t.id);
+    }
+    for v in q.video_tracks[0].items.iter().filter(|i| i.link.is_some()) {
+        for a in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|a| a.link == v.link) {
+            assert_eq!(a.start, v.start, "sound stays with its picture");
+        }
+    }
+}
+
+/// Reordering the main track with `soundAside` never cuts the voice-over or music already under
+/// the pictures: a clip's sound that would land on it goes to a free track. Without it the
+/// reorder is refused, as before.
+#[test]
+fn a_reorder_puts_sound_aside_instead_of_cutting_a_voice_over() {
+    let (mut s, voice) = demo_with_voice_over_on_a1();
+    let before = spot(&s, voice);
+    let last = s.active_sequence().unwrap().video_tracks[0].items.last().unwrap().id.0;
+    assert!(s.execute("timeline.magnetic", json!({"reorder": {"clip": last, "index": 0}})).is_err(), "refused without soundAside");
+    assert_eq!(spot(&s, voice), before);
+    s.execute("timeline.magnetic", json!({"reorder": {"clip": last, "index": 0}, "soundAside": true})).unwrap();
+    assert_eq!(spot(&s, voice), before, "the voice-over is neither cut nor moved");
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.iter().min_by_key(|i| i.start).unwrap().id.0, last, "the clip went first");
+    in_sync_without_overlaps(&s);
+}
+
+/// Moving a clip with `soundAside` puts its sound on a free track rather than over a voice-over.
+#[test]
+fn a_move_puts_sound_aside_instead_of_cutting_a_voice_over() {
+    let (mut s, voice) = demo_with_voice_over_on_a1();
+    let before = spot(&s, voice);
+    let q = s.active_sequence().unwrap();
+    let (v2, last) = (q.video_tracks[2].id, q.video_tracks[0].items.last().unwrap().clone());
+    s.execute("timeline.move", json!({"moves": [{"clip": last.id.0, "track": v2.0, "time": before.1.0}], "linked": true, "soundAside": true})).unwrap();
+    assert_eq!(spot(&s, voice), before, "the voice-over is neither cut nor moved");
+    let q = s.active_sequence().unwrap();
+    let sound = q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|a| a.link == last.link).unwrap();
+    assert_eq!(sound.start, before.1, "the sound moved with its picture, on another track");
+    in_sync_without_overlaps(&s);
+}

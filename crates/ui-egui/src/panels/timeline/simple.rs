@@ -1070,7 +1070,9 @@ fn finish_group(app: &mut FilmcraftApp, plan: &GroupPlan) {
     }
     let moves: Vec<Value> =
         plan.moves.iter().map(|(c, t, s)| json!({"clip": c.0, "track": t.map_or_else(|| json!("new"), |t| json!(t.0)), "time": s.0})).collect();
-    if let Err(e) = app.session.execute("timeline.magnetic", json!({"command": "timeline.move", "params": {"moves": moves, "linked": true}})) {
+    if let Err(e) =
+        app.session.execute("timeline.magnetic", json!({"command": "timeline.move", "params": {"moves": moves, "linked": true, "soundAside": true}}))
+    {
         app.ui.status = e.to_string();
     } else if plan.moves.iter().any(|(_, t, _)| t.is_none()) {
         app.ui.timeline.v_scroll = f32::MAX;
@@ -1234,14 +1236,14 @@ fn finish_move(app: &mut FilmcraftApp, view: &View, seq: &Sequence, clip: ClipId
             if now == Some(index) {
                 return;
             }
-            app.session.execute("timeline.magnetic", json!({"reorder": {"clip": clip.0, "index": index}}))
+            app.session.execute("timeline.magnetic", json!({"reorder": {"clip": clip.0, "index": index}, "soundAside": true}))
         }
         Target::Main { index, .. } => {
             // onto the main track from an overlay: to its end, then into place
             let end = main.items.iter().map(|i| i.end()).max().unwrap_or(Tick::ZERO);
             app.session.execute(
                 "timeline.magnetic",
-                json!({"command": "timeline.move", "params": {"moves": [{"clip": clip.0, "track": main.id.0, "time": end.0}], "linked": true}, "reorder": {"clip": clip.0, "index": index}}),
+                json!({"command": "timeline.move", "params": {"moves": [{"clip": clip.0, "track": main.id.0, "time": end.0}], "linked": true, "soundAside": true}, "reorder": {"clip": clip.0, "index": index}, "soundAside": true}),
             )
         }
         Target::Track { track, time } => {
@@ -1250,12 +1252,12 @@ fn finish_move(app: &mut FilmcraftApp, view: &View, seq: &Sequence, clip: ClipId
             }
             app.session.execute(
                 "timeline.magnetic",
-                json!({"command": "timeline.move", "params": {"moves": [{"clip": clip.0, "track": track.0, "time": time.0}], "linked": true}}),
+                json!({"command": "timeline.move", "params": {"moves": [{"clip": clip.0, "track": track.0, "time": time.0}], "linked": true, "soundAside": true}}),
             )
         }
         Target::New { time, .. } => app.session.execute(
             "timeline.magnetic",
-            json!({"command": "timeline.move", "params": {"moves": [{"clip": clip.0, "track": "new", "time": time.0}], "linked": true}}),
+            json!({"command": "timeline.move", "params": {"moves": [{"clip": clip.0, "track": "new", "time": time.0}], "linked": true, "soundAside": true}}),
         ),
     };
     match r {
@@ -1442,7 +1444,13 @@ fn place_media(app: &mut FilmcraftApp, view: &View, seq: &Sequence, items: &[fil
     let mut result: Result<(), String> = Ok(());
     match target {
         Target::Main { index, .. } => {
-            for (k, item) in items.iter().enumerate() {
+            // pictures and videos go on the main track one after another; sound alone (a
+            // voice-over, music) never joins that row: it goes under them, from the start
+            let (sounds, visuals): (Vec<_>, Vec<_>) = items.iter().copied().partition(|i| is_audio_only(app, *i));
+            if !sounds.is_empty() {
+                result = place_sounds_from_start(app, view, &sounds);
+            }
+            for (k, item) in visuals.iter().enumerate() {
                 let Some(main) = app.session.active_sequence().and_then(|q| q.video_tracks.first().cloned()) else { break };
                 let end = main.items.iter().map(|i| i.end()).max().unwrap_or(Tick::ZERO);
                 let dur = app.session.project.item(*item).map_or(Tick(1), |pi| pi.duration());
@@ -1456,7 +1464,9 @@ fn place_media(app: &mut FilmcraftApp, view: &View, seq: &Sequence, items: &[fil
                         .find(|t| !t.locked && !t.items.iter().any(|i| i.range().overlaps(&range)))
                         .map_or(json!("new"), |t| json!(t.id.0));
                 }
-                let r = app.session.execute("timeline.magnetic", json!({"command": "timeline.place", "params": params, "reorder": {"index": index + k}}));
+                let r = app
+                    .session
+                    .execute("timeline.magnetic", json!({"command": "timeline.place", "params": params, "reorder": {"index": index + k}, "soundAside": true}));
                 if let Err(e) = r {
                     result = Err(e.to_string());
                     break;
@@ -1488,6 +1498,22 @@ fn place_media(app: &mut FilmcraftApp, view: &View, seq: &Sequence, items: &[fil
     if let Err(e) = result {
         app.ui.status = e;
     }
+}
+
+/// Sound files dropped together with pictures: one after another from the start of the sequence,
+/// on an audio track that holds no picture's sound and is free for all of them (a new one when none
+/// is), so they run beside the pictures instead of between them.
+fn place_sounds_from_start(app: &mut FilmcraftApp, view: &View, sounds: &[filmcraft_project::ItemId]) -> Result<(), String> {
+    let total: Tick = sounds.iter().filter_map(|i| app.session.project.item(*i)).map(|pi| pi.duration()).fold(Tick::ZERO, |a, b| a + b);
+    let range = filmcraft_time::TimeRange::new(Tick::ZERO, total.max(Tick(1)));
+    let track = app.session.active_sequence().and_then(|q| {
+        q.audio_tracks
+            .iter()
+            .find(|t| !t.locked && !t.items.iter().any(|i| view.hidden.contains(&i.id)) && !t.items.iter().any(|i| i.range().overlaps(&range)))
+            .map(|t| json!(t.id.0))
+    });
+    let params = json!({"items": ids(sounds), "audioTrack": track.unwrap_or_else(|| json!("new")), "time": 0, "video": false});
+    app.session.execute("timeline.place", params).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn ids(items: &[filmcraft_project::ItemId]) -> Value {

@@ -1,6 +1,7 @@
 //! The command registry. Ids follow Premiere's menu structure; every menu item, panel button,
 //! shortcut and timeline gesture maps to exactly one of these.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use filmcraft_edit as edit;
@@ -602,6 +603,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => Tick::ZERO,
     };
+    // the clips that only follow a listed one (its linked sound)
+    let partners: HashSet<ClipId> = plan.iter().filter(|m| m.3.is_some()).map(|m| m.0).collect();
+    let aside = bool_p(p, "soundAside").unwrap_or(false);
     let mut moves: Vec<(ClipId, TrackId, Tick, bool)> = Vec::with_capacity(plan.len());
     for (clip, track, start, was, new_track) in plan {
         // a partner that ends up where it is does not move (its listed clip only changed track):
@@ -660,7 +664,10 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         })?
     } else {
         s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
-            let destinations = prepare(q, ctx)?;
+            let mut destinations = prepare(q, ctx)?;
+            if aside && !ins {
+                set_followers_aside(q, &mut destinations, &partners, ctx);
+            }
             edit::move_items(q, &destinations, ins, ctx)?;
             // all or nothing: captions that cannot go as far as the clips would drift off their dialogue.
             // The ids are checked (they exist, are not locked) even when the clips do not change time.
@@ -3387,7 +3394,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit on the Main Track",
             [],
             None,
-            r#"{"command":str?,"params":{}?,"track":"V1"|id?,"reorder":{"clip":id? (default: the clip the command added to the main track),"index":n}?} (runs the command, then closes every gap on the main track, its linked sound moving with it, as one undo step; with `reorder`, the clip goes to position `index` among the main track's clips; with no command, only closes the gaps)"#,
+            r#"{"command":str?,"params":{}?,"track":"V1"|id?,"reorder":{"clip":id? (default: the clip the command added to the main track),"index":n}?,"soundAside":bool? (a reordered clip's sound that would land on other sound goes to a free track instead of the reorder being refused)} (runs the command, then closes every gap on the main track, its linked sound moving with it, as one undo step; with `reorder`, the clip goes to position `index` among the main track's clips; with no command, only closes the gaps)"#,
             has_seq,
             magnetic
         ),
@@ -3450,7 +3457,7 @@ fn build() -> Vec<CommandSpec> {
             "Move Clips",
             [],
             None,
-            r#"{"moves":[{"clip":id,"track":id|"V2"|"new" (after the last of its kind),"time":ticks|{"seconds":f}|{"frame":n}|{"timecode":str}}],"insert":bool,"linked":bool?,"copy":bool?,"captions":[id]?}"#,
+            r#"{"moves":[{"clip":id,"track":id|"V2"|"new" (after the last of its kind),"time":ticks|{"seconds":f}|{"frame":n}|{"timecode":str}}],"insert":bool,"linked":bool?,"copy":bool?,"captions":[id]?,"soundAside":bool? (a moved clip's linked sound that would land on a clip staying where it is goes to a free track of its kind, or a new one, instead of covering it)}"#,
             has_seq,
             move_clips
         ),
@@ -5201,6 +5208,53 @@ fn add_effect_bar(s: &mut Session, p: &Value) -> Result<Value> {
 /// `timeline.magnetic`: a magnetic main track. Runs `command` (any edit: a delete, a trim, a move,
 /// a placement) and closes every gap the main track then has, moving the clips linked to its
 /// clips by the same amounts, all as one undo step named after the command.
+/// `timeline.move` with `soundAside`: a follower (a moved clip's linked sound) whose new place on
+/// its track holds a clip that stays where it is goes to another unlocked track of its kind where
+/// its new time is free of staying clips and of the other moves, or to a new track; so the move
+/// cuts nothing that was already there.
+fn set_followers_aside(
+    q: &mut filmcraft_project::Sequence,
+    destinations: &mut [(ClipId, TrackId, Tick)],
+    partners: &HashSet<ClipId>,
+    ctx: &mut edit::EditCtx<'_>,
+) {
+    let moving: HashSet<ClipId> = destinations.iter().map(|d| d.0).collect();
+    for i in 0..destinations.len() {
+        let (clip, track, at) = destinations[i];
+        if !partners.contains(&clip) {
+            continue;
+        }
+        let Some(dur) = q.find_item(clip).map(|(_, it)| it.duration) else { continue };
+        let range = filmcraft_time::TimeRange::new(at, dur);
+        let others: Vec<(ClipId, TrackId, Tick)> = destinations.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, d)| *d).collect();
+        let free = |t: &Track| {
+            !t.locked
+                && !t.items.iter().any(|o| !moving.contains(&o.id) && o.range().overlaps(&range))
+                && !others
+                    .iter()
+                    .any(|(c, tr, a)| *tr == t.id && q.find_item(*c).is_some_and(|(_, it)| filmcraft_time::TimeRange::new(*a, it.duration).overlaps(&range)))
+        };
+        let Some(kind) = q.track(track).map(|t| t.kind) else { continue };
+        if q.track(track).is_some_and(free) {
+            continue;
+        }
+        let to = match q.tracks(kind).iter().find(|t| free(t)).map(|t| t.id) {
+            Some(t) => t,
+            None => {
+                let channels = q.track(track).map(|t| t.channels).unwrap_or_default();
+                let tracks = q.tracks_mut(kind);
+                let prefix = if kind == TrackKind::Video { "Video" } else { "Audio" };
+                let id = TrackId(ctx.alloc());
+                let mut tr = Track::new(id, kind, format!("{prefix} {}", tracks.len() + 1));
+                tr.channels = channels;
+                tracks.push(tr);
+                id
+            }
+        };
+        destinations[i].1 = to;
+    }
+}
+
 fn magnetic(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "timeline.magnetic";
     let command = str_p(p, "command").map(str::to_string);
@@ -5230,6 +5284,9 @@ fn magnetic(s: &mut Session, p: &Value) -> Result<Value> {
             Some((r.get("clip").and_then(Value::as_u64).map(ClipId), index))
         }
     };
+    // `soundAside`: a reorder puts a moved clip's sound that would land on other sound on a free
+    // track, instead of refusing
+    let aside = bool_p(p, "soundAside").unwrap_or(false);
     let ids = |s: &Session| s.active_sequence().and_then(|q| q.track(track)).map(|t| t.items.iter().map(|i| i.id).collect::<Vec<_>>()).unwrap_or_default();
     let before = ids(s);
     s.edit_group(&label, |s| {
@@ -5251,7 +5308,11 @@ fn magnetic(s: &mut Session, p: &Value) -> Result<Value> {
             order.sort();
             let mut order: Vec<ClipId> = order.into_iter().map(|o| o.1).collect();
             order.insert(index.min(order.len()), clip);
-            s.edit_sequence("Reorder", |q, _, _| Ok(edit::arrange_track(q, track, &order)?))?;
+            if aside {
+                s.edit_sequence("Reorder", |q, ctx, _| Ok(edit::arrange_track_setting_aside(q, track, &order, ctx)?))?;
+            } else {
+                s.edit_sequence("Reorder", |q, _, _| Ok(edit::arrange_track(q, track, &order)?))?;
+            }
             return Ok(json!({"result": out, "gapsClosed": 0}));
         }
         // a locked main track keeps its gaps: the command's own edit still stands
