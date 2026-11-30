@@ -6,8 +6,8 @@
 //! ones it can write (`crate::avc_out::config_for`); otherwise, and whenever the trial below fails,
 //! the factory declines and FilmCraft's own encoder runs, as before.
 //!
-//! Drivers differ, so before an export uses the encoder a short trial session encodes a few grey
-//! pictures and must give back one access unit per picture, in order (no reordering: the MP4
+//! Drivers differ, so before an export uses the encoder a short trial session (on a thread of its
+//! own, with a time limit) encodes a few grey pictures and must give back one access unit per picture, in order (no reordering: the MP4
 //! samples are written without composition offsets), starting with an IDR picture and its
 //! parameter sets. The real session starts after that, with the trial's parameter sets as the
 //! sample entry's until its own arrive ([`filmcraft_export::VideoEncoder::final_sample_entry`]
@@ -23,6 +23,8 @@ use crate::avc_out::{AvcOutConfig, Packetizer, config_for};
 
 /// Pictures the trial session encodes.
 const TRIAL_FRAMES: i64 = 6;
+/// How long the trial may take: a driver that hangs is declined instead of holding the export.
+const TRIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The Export encoder factory (see the module documentation).
 pub fn encoder_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
@@ -66,7 +68,7 @@ impl MfH264 {
         let api = mft::api()?;
         let mut reasons = Vec::new();
         for device in [Device::None, Device::D3d11] {
-            match trial(api, cfg, which, device) {
+            match trial_in_time(api, cfg, which, device) {
                 Ok(pack) => {
                     let mft = EncoderMft::open(api, cfg, which, device)?;
                     return Ok(MfH264 { api, mft, cfg: cfg.clone(), which, pack, y: Vec::new(), u: Vec::new(), v: Vec::new(), nv12: Vec::new() });
@@ -96,6 +98,20 @@ impl MfH264 {
         // `config_for` declines sizes above 4096
         SampleEntry::avc(AvcConfig::new(sps, pps, 4), self.cfg.width as u16, self.cfg.height as u16)
     }
+}
+
+/// [`trial`] on a thread of its own, given [`TRIAL_TIMEOUT`]: a driver that never answers is
+/// declined (its thread is left waiting) rather than holding the export at 0 %.
+fn trial_in_time(api: &'static MfApi, cfg: &AvcOutConfig, which: Which, device: Device) -> std::result::Result<Packetizer, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c = cfg.clone();
+    std::thread::Builder::new()
+        .name("filmcraft-mf-encoder-trial".into())
+        .spawn(move || {
+            let _ = tx.send(trial(api, &c, which, device));
+        })
+        .map_err(|e| format!("cannot start the trial: {e}"))?;
+    rx.recv_timeout(TRIAL_TIMEOUT).unwrap_or_else(|_| Err(format!("the trial encode did not finish in {} s", TRIAL_TIMEOUT.as_secs())))
 }
 
 /// Encode a few grey pictures in a session of their own and check the stream (see the module
