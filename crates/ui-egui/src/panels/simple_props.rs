@@ -34,6 +34,7 @@ const ROW_H: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Tab {
+    Text,
     #[default]
     Video,
     Audio,
@@ -47,20 +48,34 @@ fn tab_id() -> egui::Id {
 /// What one frame of the panel asks the engine to do, run after drawing.
 type Actions = Vec<(String, Value)>;
 
+/// What a section's reset button resets: a whole effect (none: no button), or some parameters of
+/// one (a text layer's transform, not its text).
+#[derive(Clone, Copy)]
+enum Reset<'a> {
+    Effect(Option<(ClipId, usize)>),
+    Params(ClipId, &'a str, &'a [&'a str]),
+}
+
 /// Draw the panel over `rect` for the selected clip (`clips` as the professional panel picks them:
 /// the first selected clip, with its linked sound).
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
     let t = app.tokens;
     let video = clips.iter().find(|c| c.2 == TrackKind::Video).cloned();
     let audio = clips.iter().find(|c| c.2 == TrackKind::Audio).cloned();
+    // a text clip: its first text layer, as (layer number among the clip's layers, effect index)
+    let text = video.as_ref().and_then(|(_, it, _)| text_layer(it));
     let mut tabs = Vec::new();
-    if video.is_some() {
+    if text.is_some() {
+        tabs.push((Tab::Text, "text", tl!("Text")));
+    } else if video.is_some() {
         tabs.push((Tab::Video, "video", tl!("Video")));
     }
     if audio.is_some() {
         tabs.push((Tab::Audio, "audio", tl!("Audio")));
     }
-    tabs.push((Tab::Speed, "speed", tl!("Speed")));
+    if text.is_none() {
+        tabs.push((Tab::Speed, "speed", tl!("Speed")));
+    }
     let mut tab = ui.ctx().data(|d| d.get_temp::<Tab>(tab_id())).unwrap_or_default();
     if !tabs.iter().any(|x| x.0 == tab) {
         tab = tabs[0].0;
@@ -96,6 +111,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips:
     egui::ScrollArea::vertical().id_salt("simple-props-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
         ui.set_max_width((ui.available_width() - 10.0).max(1.0));
         match tab {
+            Tab::Text => {
+                if let (Some((clip, it, _)), Some(layer)) = (&video, text) {
+                    text_tab(app, ui, *clip, it, layer, &mut actions);
+                }
+            }
             Tab::Video => {
                 if let Some((clip, it, _)) = &video {
                     video_tab(app, ui, *clip, it, &mut actions);
@@ -116,6 +136,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips:
     crate::panels::effect_controls::run(app, ui.ctx(), actions);
 }
 
+/// Whether the Simple workspace is on and the selected clip is a text clip, which its Text tab
+/// shows (other graphics keep the Graphics properties).
+pub(crate) fn text_selected(app: &FilmcraftApp) -> bool {
+    crate::simple_bar::active(app)
+        && crate::panels::effect_controls::selected_clips(app).first().is_some_and(|(_, it, kind)| *kind == TrackKind::Video && text_layer(it).is_some())
+}
+
 /// Media time of `it` at the playhead (clamped into the clip), where its keyframes are read.
 fn media_time(app: &FilmcraftApp, it: &TrackItem) -> Tick {
     let ph = app.session.playhead();
@@ -134,22 +161,56 @@ fn f64_at(it: &TrackItem, effect: &str, p: &str, mt: Tick, default: f64) -> f64 
 // Picture
 
 fn video_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, actions: &mut Actions) {
+    transform_section(app, ui, clip, it, "motion", actions);
+    // Blend: opacity (the effect is always there; its box turns it off)
+    let mt = media_time(app, it);
+    let opacity = it.effects.iter().position(|e| e.effect == "opacity");
+    let enabled = opacity.is_some_and(|i| it.effects[i].enabled);
+    let blend = [("opacity", "opacity")];
+    if section(
+        app,
+        ui,
+        "blend",
+        tl!("Blend"),
+        Some((enabled, opacity.map(|i| (clip, i)))),
+        Reset::Effect(opacity.map(|i| (clip, i))),
+        Some((clip, it, mt, &blend[..])),
+        actions,
+    ) {
+        let t = app.tokens;
+        let v = f64_at(it, "opacity", "opacity", mt, 100.0);
+        label_line(ui, tl!("Opacity"), &t);
+        if let Some(nv) =
+            slider_row(app, ui, "opacity", tl!("Opacity"), v, (0.0, 100.0), (0.0, 100.0), 0, "%", 0.5, Some((clip, it, mt, "opacity", "opacity")), actions)
+        {
+            set(actions, clip, "opacity", "opacity", json!(nv));
+        }
+    }
+}
+
+/// Transform: Scale, Uniform scale, Position, Rotate and the alignment buttons, on the clip's
+/// Motion (`effect` "motion") or on a text layer's own transform (`effect` the layer kind).
+fn transform_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, effect: &str, actions: &mut Actions) {
     let mt = media_time(app, it);
     let t = app.tokens;
-    let motion = it.effects.iter().position(|e| e.effect == "motion");
-    let animated = [("motion", "scale"), ("motion", "position"), ("motion", "rotation")];
-    if section(app, ui, "transform", tl!("Transform"), None, motion.map(|i| (clip, i)), Some((clip, it, mt, &animated[..])), actions) {
-        let uniform = param(it, "motion", "uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(true);
+    let animated = [(effect, "scale"), (effect, "position"), (effect, "rotation")];
+    let reset = if effect == "motion" {
+        Reset::Effect(it.effects.iter().position(|e| e.effect == "motion").map(|i| (clip, i)))
+    } else {
+        Reset::Params(clip, effect, &["scale", "scale_width", "uniform_scale", "position", "rotation"])
+    };
+    if section(app, ui, "transform", tl!("Transform"), None, reset, Some((clip, it, mt, &animated[..])), actions) {
+        let uniform = param(it, effect, "uniform_scale").and_then(|p| p.value.as_bool()).unwrap_or(true);
         // Scale (Scale Height when not uniform), then Scale Width
-        let scale = f64_at(it, "motion", "scale", mt, 100.0);
+        let scale = f64_at(it, effect, "scale", mt, 100.0);
         label_line(ui, tl!("Scale"), &t);
         if let Some(v) =
-            slider_row(app, ui, "scale", tl!("Scale"), scale, (0.0, 400.0), (0.0, 10000.0), 0, "%", 0.5, Some((clip, it, mt, "motion", "scale")), actions)
+            slider_row(app, ui, "scale", tl!("Scale"), scale, (0.0, 400.0), (0.0, 10000.0), 0, "%", 0.5, Some((clip, it, mt, effect, "scale")), actions)
         {
-            set(actions, clip, "motion", "scale", json!(v));
+            set(actions, clip, effect, "scale", json!(v));
         }
         if !uniform {
-            let w = f64_at(it, "motion", "scale_width", mt, 100.0);
+            let w = f64_at(it, effect, "scale_width", mt, 100.0);
             label_line(ui, tl!("Scale Width"), &t);
             if let Some(v) = slider_row(
                 app,
@@ -162,10 +223,10 @@ fn video_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &Track
                 0,
                 "%",
                 0.5,
-                Some((clip, it, mt, "motion", "scale_width")),
+                Some((clip, it, mt, effect, "scale_width")),
                 actions,
             ) {
-                set(actions, clip, "motion", "scale_width", json!(v));
+                set(actions, clip, effect, "scale_width", json!(v));
             }
         }
         // Uniform scale: a switch, not animated
@@ -173,11 +234,11 @@ fn video_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &Track
         ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Uniform scale"), Tokens::ui(13.0), t.text);
         let sw = Rect::from_center_size(pos2(r.max.x - PAD - 26.0, r.center().y), vec2(52.0, 24.0));
         if switch(app, ui, sw, uniform, "props.uniformScale", tl!("Uniform scale")) {
-            set(actions, clip, "motion", "uniform_scale", json!(!uniform));
+            set(actions, clip, effect, "uniform_scale", json!(!uniform));
         }
         // Position, as an offset from the middle of the frame
         let (fw, fh) = app.session.active_sequence().map_or((1920.0, 1080.0), |q| (f64::from(q.settings.width), f64::from(q.settings.height)));
-        let pos = param(it, "motion", "position").map_or(Vec2::new(f64::NAN, f64::NAN), |p| p.vec2_at(mt));
+        let pos = param(it, effect, "position").map_or(Vec2::new(f64::NAN, f64::NAN), |p| p.vec2_at(mt));
         let (px, py) = (if pos.x.is_nan() { fw / 2.0 } else { pos.x }, if pos.y.is_nan() { fh / 2.0 } else { pos.y });
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
         ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Position"), Tokens::ui(13.0), t.text);
@@ -187,56 +248,35 @@ fn video_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &Track
         let nx = value_box(app, ui, xb, "positionX", tl!("Position X"), px - fw / 2.0, (-100_000.0, 100_000.0), 0, "", 1.0, Some("X"));
         let ny = value_box(app, ui, yb, "positionY", tl!("Position Y"), py - fh / 2.0, (-100_000.0, 100_000.0), 0, "", 1.0, Some("Y"));
         if nx.is_some() || ny.is_some() {
-            set(actions, clip, "motion", "position", json!([nx.map_or(px, |v| v + fw / 2.0), ny.map_or(py, |v| v + fh / 2.0)]));
+            set(actions, clip, effect, "position", json!([nx.map_or(px, |v| v + fw / 2.0), ny.map_or(py, |v| v + fh / 2.0)]));
         }
-        row_nav(app, ui, r, clip, it, mt, &[("motion", "position")], "position", actions);
+        row_nav(app, ui, r, clip, it, mt, &[(effect, "position")], "position", actions);
         // Rotate: a value box and a dial
-        let rot = f64_at(it, "motion", "rotation", mt, 0.0);
+        let rot = f64_at(it, effect, "rotation", mt, 0.0);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
         ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Rotate"), Tokens::ui(13.0), t.text);
         let dial_c = pos2(right - 40.0, r.center().y);
         let rb = Rect::from_min_size(pos2(dial_c.x - 40.0 - STEP_W - BOX_W, r.center().y - 15.0), vec2(BOX_W, 30.0));
         let nv = value_box(app, ui, rb, "rotation", tl!("Rotate"), rot, (-36000.0, 36000.0), 2, "°", 0.5, None).or_else(|| dial(app, ui, dial_c, rot));
         if let Some(v) = nv {
-            set(actions, clip, "motion", "rotation", json!(v));
+            set(actions, clip, effect, "rotation", json!(v));
         }
-        row_nav(app, ui, r, clip, it, mt, &[("motion", "rotation")], "rotation", actions);
-        align_row(app, ui, clip, it, mt, (px, py), actions);
-    }
-    // Blend: opacity (the effect is always there; its switch turns it off)
-    let opacity = it.effects.iter().position(|e| e.effect == "opacity");
-    let enabled = opacity.is_some_and(|i| it.effects[i].enabled);
-    let blend = [("opacity", "opacity")];
-    if section(
-        app,
-        ui,
-        "blend",
-        tl!("Blend"),
-        Some((enabled, opacity.map(|i| (clip, i)))),
-        opacity.map(|i| (clip, i)),
-        Some((clip, it, mt, &blend[..])),
-        actions,
-    ) {
-        let v = f64_at(it, "opacity", "opacity", mt, 100.0);
-        label_line(ui, tl!("Opacity"), &t);
-        if let Some(nv) =
-            slider_row(app, ui, "opacity", tl!("Opacity"), v, (0.0, 100.0), (0.0, 100.0), 0, "%", 0.5, Some((clip, it, mt, "opacity", "opacity")), actions)
-        {
-            set(actions, clip, "opacity", "opacity", json!(nv));
-        }
+        row_nav(app, ui, r, clip, it, mt, &[(effect, "rotation")], "rotation", actions);
+        align_row(app, ui, clip, it, mt, effect, (px, py), actions);
     }
 }
 
 /// The eight alignment buttons: the clip's box against the frame's left, middle and right edges,
 /// then top, middle and bottom (moving the clip by its position); two spacing buttons that need
 /// several clips stay off.
-fn align_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, pos: (f64, f64), actions: &mut Actions) {
+#[allow(clippy::too_many_arguments)]
+fn align_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, effect: &str, pos: (f64, f64), actions: &mut Actions) {
     let t = app.tokens;
     ui.add_space(6.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let bar = Rect::from_min_size(pos2(r.min.x + PAD, r.min.y + 2.0), vec2((8.0f32 * 34.0 + 12.0).min(r.width() - 2.0 * PAD), 30.0));
     ui.painter().rect_filled(bar, 4.0, t.field_bg);
-    let bounds = clip_bounds(app, it, mt);
+    let bounds = if effect == "motion" { clip_bounds(app, it, mt) } else { layer_bounds(app, it, effect, mt) };
     let frame = app.session.active_sequence().map(|q| (f64::from(q.settings.width), f64::from(q.settings.height)));
     let items = [
         ("left", tl!("Align left")),
@@ -275,7 +315,7 @@ fn align_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &Track
                 "centerY" => (0.0, fh / 2.0 - (min.1 + max.1) / 2.0),
                 _ => (0.0, fh - max.1),
             };
-            set(actions, clip, "motion", "position", json!([pos.0 + dx, pos.1 + dy]));
+            set(actions, clip, effect, "position", json!([pos.0 + dx, pos.1 + dy]));
         }
     }
 }
@@ -355,8 +395,16 @@ fn audio_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &Track
     let volume = it.effects.iter().position(|e| e.effect == "volume");
     let enabled = volume.is_none_or(|i| it.effects[i].enabled);
     let keyed = [("volume", "level")];
-    if section(app, ui, "basic", tl!("Basic"), Some((enabled, volume.map(|i| (clip, i)))), volume.map(|i| (clip, i)), Some((clip, it, mt, &keyed[..])), actions)
-    {
+    if section(
+        app,
+        ui,
+        "basic",
+        tl!("Basic"),
+        Some((enabled, volume.map(|i| (clip, i)))),
+        Reset::Effect(volume.map(|i| (clip, i))),
+        Some((clip, it, mt, &keyed[..])),
+        actions,
+    ) {
         let v = f64_at(it, "volume", "level", mt, 0.0);
         label_line(ui, tl!("Volume"), &t);
         if let Some(nv) =
@@ -446,7 +494,7 @@ fn section(
     key: &str,
     name: &str,
     toggle: Option<(bool, Option<(ClipId, usize)>)>,
-    reset: Option<(ClipId, usize)>,
+    reset: Reset<'_>,
     keyed: Option<(ClipId, &TrackItem, Tick, &[(&str, &str)])>,
     actions: &mut Actions,
 ) -> bool {
@@ -470,10 +518,14 @@ fn section(
             ui.painter().rect_stroke(b, 3.0, Stroke::new(1.3, t.text_dim), StrokeKind::Inside);
         }
         crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
-        if resp.clicked()
-            && let Some((clip, idx)) = effect
-        {
-            actions.push(("effects.toggleEnabled".into(), json!({"clip": clip.0, "index": idx})));
+        if resp.clicked() {
+            match effect {
+                Some((clip, idx)) => actions.push(("effects.toggleEnabled".into(), json!({"clip": clip.0, "index": idx}))),
+                // no effect to turn off: the caller reads the click (a text layer's Stroke…)
+                None => ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::unique(("props-section-toggled", key)), true);
+                }),
+            }
         }
         x += 26.0;
     }
@@ -500,7 +552,7 @@ fn section(
         }
     }
     let nav_c = pos2(r.max.x - PAD - NAV_W / 2.0, r.center().y);
-    if let Some((clip, idx)) = reset {
+    if !matches!(reset, Reset::Effect(None) | Reset::Params(_, _, [])) {
         let rr = Rect::from_center_size(pos2(nav_c.x - NAV_W / 2.0 - 18.0, r.center().y), vec2(18.0, 18.0));
         let resp = ui.interact(rr.expand(3.0), egui::Id::unique(("props-reset", key)), Sense::click());
         let label = tl!("Reset");
@@ -509,7 +561,15 @@ fn section(
         icons::paint(ui.painter(), rr, Icon::Reset, if resp.hovered() { t.text } else { t.text_dim });
         crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
         if resp.on_hover_text(label).clicked() {
-            actions.push(("effects.reset".into(), json!({"clip": clip.0, "index": idx})));
+            match reset {
+                Reset::Effect(Some((clip, idx))) => actions.push(("effects.reset".into(), json!({"clip": clip.0, "index": idx}))),
+                Reset::Params(clip, effect, params) => {
+                    for p in params {
+                        actions.push(("effects.resetParam".into(), json!({"clip": clip.0, "effect": effect, "param": p})));
+                    }
+                }
+                Reset::Effect(None) => {}
+            }
         }
     }
     if let Some((clip, it, mt, params)) = keyed {
@@ -767,4 +827,426 @@ fn group_nav(
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text
+
+/// The clip's first text layer: (its number among the clip's graphic layers, its effect index).
+fn text_layer(it: &TrackItem) -> Option<(usize, usize)> {
+    it.effects
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| filmcraft_project::graphic::is_layer(e))
+        .enumerate()
+        .find(|(_, (_, e))| e.effect == filmcraft_project::graphic::TEXT_LAYER)
+        .map(|(n, (i, _))| (n, i))
+}
+
+/// A text layer's box in the frame at media time `mt`, as the render lays it out.
+fn layer_bounds(app: &FilmcraftApp, it: &TrackItem, effect: &str, mt: Tick) -> Option<((f64, f64), (f64, f64))> {
+    let q = app.session.active_sequence()?;
+    let n = it.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).position(|e| e.effect == effect)?;
+    let gt = filmcraft_render::graphic_clip::graphic_time(it, mt).0;
+    let specs = filmcraft_render::graphic_clip::graphic_specs(&it.effects, gt, (q.settings.width, q.settings.height));
+    let b = filmcraft_render::graphic_clip::layer_bounds(specs.get(n)?);
+    b.iter().all(|v| v.is_finite()).then_some(((b[0], b[1]), (b[2], b[3])))
+}
+
+/// `graphics.set` on the clip's text layer `layer`.
+fn set_text(actions: &mut Actions, clip: ClipId, layer: usize, props: Value) {
+    actions.push(("graphics.set".into(), json!({"clip": clip.0, "layer": layer, "props": props})));
+}
+
+fn text_value(it: &TrackItem, eidx: usize, p: &str, mt: Tick) -> Option<filmcraft_project::ParamValue> {
+    let e = it.effects.get(eidx)?;
+    let t = filmcraft_render::graphic_clip::graphic_time(it, mt).0;
+    e.param(p).map(|x| x.value_at(t)).or_else(|| e.def().and_then(|d| d.param(p)).map(|d| d.default.clone()))
+}
+
+fn text_bool(it: &TrackItem, eidx: usize, p: &str, mt: Tick) -> bool {
+    text_value(it, eidx, p, mt).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+fn text_f64(it: &TrackItem, eidx: usize, p: &str, mt: Tick) -> f64 {
+    text_value(it, eidx, p, mt).and_then(|v| v.as_f64()).unwrap_or(0.0)
+}
+
+fn text_color(it: &TrackItem, eidx: usize, p: &str, mt: Tick) -> Color32 {
+    match text_value(it, eidx, p, mt) {
+        Some(filmcraft_project::ParamValue::Color(c)) => {
+            let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Color32::from_rgba_unmultiplied(b(c[0]), b(c[1]), b(c[2]), b(c[3]))
+        }
+        _ => Color32::WHITE,
+    }
+}
+
+fn hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// The Text tab: the words, then their look (font, size, style, case, colour, spacing,
+/// alignment, ready-made styles), then the layer's Transform and Blend, Stroke, Background and
+/// Shadow sections.
+fn text_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, (layer, eidx): (usize, usize), actions: &mut Actions) {
+    let t = app.tokens;
+    let mt = media_time(app, it);
+    let kind = filmcraft_project::graphic::TEXT_LAYER;
+    // ---- the words: typed into the box, kept as the layer's text while typing
+    ui.add_space(4.0);
+    let now = match text_value(it, eidx, "text", mt) {
+        Some(filmcraft_project::ParamValue::Text(s)) => s,
+        _ => String::new(),
+    };
+    let draft_id = egui::Id::unique(("simple-props-text", clip.0, eidx));
+    let mut draft: String = ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| now.clone());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+    let boxr = Rect::from_min_max(pos2(r.min.x + PAD, r.min.y), pos2(r.max.x - PAD, r.max.y));
+    ui.painter().rect_filled(boxr, 6.0, t.field_bg);
+    let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(boxr.shrink(10.0)));
+    let edit = tui.add_sized(
+        boxr.shrink(10.0).size(),
+        egui::TextEdit::multiline(&mut draft).frame(egui::Frame::NONE).font(Tokens::ui(13.5)).hint_text(tl!("Type your text")).id(draft_id.with("edit")),
+    );
+    let edit = crate::widgets::accessible_name(edit, tl!("Text"));
+    app.auto.add_response("props.text.value", &edit, tl!("Text"));
+    if edit.changed() && draft != now {
+        actions.push(("graphics.set".into(), json!({"clip": clip.0, "layer": layer, "props": {"text": draft.clone()}, "merge": true})));
+    }
+    if edit.has_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<String>(draft_id));
+    }
+    ui.add_space(8.0);
+    text_font_size(app, ui, clip, it, (layer, eidx), actions);
+    text_style_case(app, ui, clip, it, (layer, eidx), &now, actions);
+    text_colour_spacing(app, ui, clip, it, (layer, eidx), actions);
+    text_presets(app, ui, clip, layer, actions);
+    // ---- the layer's place and look
+    transform_section(app, ui, clip, it, kind, actions);
+    let keyed = |p: &'static str| [(kind, p)];
+    let op = keyed("opacity");
+    if section(app, ui, "textBlend", tl!("Blend"), None, Reset::Params(clip, kind, &["opacity"]), Some((clip, it, mt, &op[..])), actions) {
+        label_line(ui, tl!("Opacity"), &t);
+        if let Some(v) = slider_row(
+            app,
+            ui,
+            "textOpacity",
+            tl!("Opacity"),
+            text_f64(it, eidx, "opacity", mt),
+            (0.0, 100.0),
+            (0.0, 100.0),
+            0,
+            "%",
+            0.5,
+            Some((clip, it, mt, kind, "opacity")),
+            actions,
+        ) {
+            set_text(actions, clip, layer, json!({"opacity": v}));
+        }
+    }
+    // Stroke, Background and Shadow: a box turns each on; its colour and its amount
+    for (key, name, on_p, color_p, amount_p, amount_name, shown, suffix) in [
+        ("stroke", tl!("Stroke"), "stroke", "stroke_color", "stroke_width", tl!("Width"), (0.0, 60.0), ""),
+        ("background", tl!("Background"), "background", "background_color", "background_opacity", tl!("Opacity"), (0.0, 100.0), "%"),
+        ("shadow", tl!("Shadow"), "shadow", "shadow_color", "shadow_blur", tl!("Blur"), (0.0, 200.0), ""),
+    ] {
+        let on = text_bool(it, eidx, on_p, mt);
+        let params = [(kind, color_p), (kind, amount_p)];
+        let toggle = Some((on, None));
+        let reset: &[&str] = match key {
+            "stroke" => &["stroke_color", "stroke_width"],
+            "background" => &["background_color", "background_opacity"],
+            _ => &["shadow_color", "shadow_blur"],
+        };
+        let open = section(app, ui, key, name, toggle, Reset::Params(clip, kind, reset), Some((clip, it, mt, &params[..])), actions);
+        // the section's box: `section` reports the click through its automation id; flip it here
+        if ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(("props-section-toggled", key)))).is_some() {
+            set_text(actions, clip, layer, json!({on_p: !on}));
+        }
+        if open && on {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+            ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Colour"), Tokens::ui(13.0), t.text);
+            let c = text_color(it, eidx, color_p, mt);
+            if let Some(c) = colour_button(
+                app,
+                ui,
+                Rect::from_min_size(pos2(r.min.x + 120.0, r.center().y - 15.0), vec2(120.0, 30.0)),
+                c,
+                &format!("props.{key}.color"),
+                name,
+            ) {
+                set_text(actions, clip, layer, json!({color_p: hex(c)}));
+            }
+            row_nav(app, ui, r, clip, it, mt, &[(kind, color_p)], &format!("{key}Color"), actions);
+            label_line(ui, amount_name, &t);
+            let v = text_f64(it, eidx, amount_p, mt);
+            if let Some(v) = slider_row(
+                app,
+                ui,
+                &format!("{key}Amount"),
+                amount_name,
+                v,
+                shown,
+                (0.0, 1000.0),
+                0,
+                suffix,
+                0.5,
+                Some((clip, it, mt, kind, amount_p)),
+                actions,
+            ) {
+                set_text(actions, clip, layer, json!({amount_p: v}));
+            }
+        }
+    }
+}
+
+/// Font and size rows.
+fn text_font_size(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, (layer, eidx): (usize, usize), actions: &mut Actions) {
+    let t = app.tokens;
+    let mt = media_time(app, it);
+    let kind = filmcraft_project::graphic::TEXT_LAYER;
+    // ---- font
+    let font = match text_value(it, eidx, "font", mt) {
+        Some(filmcraft_project::ParamValue::Text(s)) => s,
+        _ => "Inter".into(),
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Font"), Tokens::ui(13.0), t.text);
+    let fr = Rect::from_min_max(pos2(r.min.x + 120.0, r.center().y - 15.0), pos2(r.max.x - PAD, r.center().y + 15.0));
+    let fresp = crate::widgets::dropdown_text(ui, fr, &font, &t, egui::Id::unique("props-font"));
+    let fname = tl!("Font");
+    fresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{fname}: {font}")));
+    app.auto.add_response("props.font", &fresp, fname);
+    egui::Popup::menu(&fresp).show(|ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (family, _) in filmcraft_text::fonts::families() {
+                if ui.selectable_label(family == font, &family).clicked() && family != font {
+                    set_text(actions, clip, layer, json!({"font": family, "font_style": "Regular"}));
+                }
+            }
+        });
+    });
+    // ---- size
+    label_line(ui, tl!("Font size"), &t);
+    let size = text_f64(it, eidx, "size", mt);
+    if let Some(v) =
+        slider_row(app, ui, "fontSize", tl!("Font size"), size, (6.0, 400.0), (1.0, 2000.0), 0, "", 0.5, Some((clip, it, mt, kind, "size")), actions)
+    {
+        set_text(actions, clip, layer, json!({"size": v.max(1.0)}));
+    }
+}
+
+/// Bold, underline, italic and case rows (`now`: the layer's text).
+fn text_style_case(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, (layer, eidx): (usize, usize), now: &str, actions: &mut Actions) {
+    let t = app.tokens;
+    let mt = media_time(app, it);
+    // ---- style: bold, underline, italic
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Style"), Tokens::ui(13.0), t.text);
+    for (i, (p, letter, name)) in
+        [("faux_bold", "B", tl!("Bold")), ("underline", "U", tl!("Underline")), ("faux_italic", "I", tl!("Italic"))].into_iter().enumerate()
+    {
+        let on = text_bool(it, eidx, p, mt);
+        let b = Rect::from_min_size(pos2(r.min.x + 120.0 + i as f32 * 44.0, r.center().y - 15.0), vec2(36.0, 30.0));
+        if toggle_button(app, ui, b, letter, on, &format!("props.{p}"), name) {
+            set_text(actions, clip, layer, json!({p: !on}));
+        }
+    }
+    // ---- case: all capitals, all small letters, a capital at each word
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Case"), Tokens::ui(13.0), t.text);
+    let caps = text_value(it, eidx, "caps", mt).and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
+    for (i, (key, letters, name)) in
+        [("upper", "TT", tl!("All capitals")), ("lower", "tt", tl!("All small letters")), ("title", "Tt", tl!("Capital at each word"))].into_iter().enumerate()
+    {
+        let on = key == "upper" && caps == 1;
+        let b = Rect::from_min_size(pos2(r.min.x + 120.0 + i as f32 * 44.0, r.center().y - 15.0), vec2(40.0, 30.0));
+        if toggle_button(app, ui, b, letters, on, &format!("props.case.{key}"), name) {
+            match key {
+                "upper" => set_text(actions, clip, layer, json!({"caps": if on { "normal" } else { "all caps" }})),
+                "lower" => set_text(actions, clip, layer, json!({"caps": "normal", "text": now.to_lowercase()})),
+                _ => set_text(actions, clip, layer, json!({"caps": "normal", "text": title_case(now)})),
+            }
+        }
+    }
+}
+
+/// Colour, spacing and alignment rows.
+fn text_colour_spacing(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, (layer, eidx): (usize, usize), actions: &mut Actions) {
+    let t = app.tokens;
+    let mt = media_time(app, it);
+    let kind = filmcraft_project::graphic::TEXT_LAYER;
+    // ---- colour
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Colour"), Tokens::ui(13.0), t.text);
+    let fill = text_color(it, eidx, "fill_color", mt);
+    if let Some(c) =
+        colour_button(app, ui, Rect::from_min_size(pos2(r.min.x + 120.0, r.center().y - 15.0), vec2(120.0, 30.0)), fill, "props.fillColor", tl!("Colour"))
+    {
+        set_text(actions, clip, layer, json!({"fill_color": hex(c)}));
+    }
+    row_nav(app, ui, r, clip, it, mt, &[(kind, "fill_color")], "fillColor", actions);
+    // ---- spacing between letters and between lines
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Letters"), Tokens::ui(13.0), t.text);
+    let lb = Rect::from_min_size(pos2(r.min.x + 80.0, r.center().y - 15.0), vec2(BOX_W - 10.0, 30.0));
+    if let Some(v) = value_box(app, ui, lb, "tracking", tl!("Letter spacing"), text_f64(it, eidx, "tracking", mt), (-1000.0, 10_000.0), 0, "", 1.0, None) {
+        set_text(actions, clip, layer, json!({"tracking": v}));
+    }
+    let lx = lb.max.x + STEP_W + 18.0;
+    ui.painter().text(pos2(lx, r.center().y), Align2::LEFT_CENTER, tl!("Lines"), Tokens::ui(13.0), t.text);
+    let nb = Rect::from_min_size(pos2(lx + 50.0, r.center().y - 15.0), vec2(BOX_W - 10.0, 30.0));
+    if let Some(v) = value_box(app, ui, nb, "leading", tl!("Line spacing"), text_f64(it, eidx, "leading", mt), (-5000.0, 5000.0), 0, "", 1.0, None) {
+        set_text(actions, clip, layer, json!({"leading": v}));
+    }
+    // ---- alignment of the lines
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    ui.painter().text(pos2(r.min.x + PAD, r.center().y), Align2::LEFT_CENTER, tl!("Alignment"), Tokens::ui(13.0), t.text);
+    let align = text_value(it, eidx, "align", mt).and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
+    let bar = Rect::from_min_size(pos2(r.min.x + 120.0, r.center().y - 15.0), vec2(4.0 * 36.0 + 4.0, 30.0));
+    ui.painter().rect_filled(bar, 4.0, t.field_bg);
+    for (i, (key, name)) in
+        [("left", tl!("Align text left")), ("center", tl!("Centre text")), ("right", tl!("Align text right")), ("justify", tl!("Justify text"))]
+            .into_iter()
+            .enumerate()
+    {
+        let b = Rect::from_min_size(pos2(bar.min.x + 2.0 + i as f32 * 36.0, bar.min.y + 1.0), vec2(34.0, 28.0));
+        let resp = ui.interact(b, egui::Id::unique(("props-text-align", key)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, align == i, name));
+        app.auto.add_response(&format!("props.align.text.{key}"), &resp, name);
+        if align == i {
+            ui.painter().rect_filled(b, 3.0, t.hover);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(b, 3.0, t.hover.gamma_multiply(0.6));
+        }
+        let col = if align == i { t.text } else { t.text_dim };
+        for (k, w) in [10.0f32, 6.0, 10.0, 7.0].into_iter().enumerate() {
+            let w = if key == "justify" { 12.0 } else { w + 2.0 };
+            let y = b.min.y + 8.0 + k as f32 * 4.0;
+            let (x0, x1) = match key {
+                "left" => (b.center().x - 6.0, b.center().x - 6.0 + w),
+                "right" => (b.center().x + 6.0 - w, b.center().x + 6.0),
+                _ => (b.center().x - w / 2.0, b.center().x + w / 2.0),
+            };
+            ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.4, col));
+        }
+        crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+        if resp.on_hover_text(name).clicked() && align != i {
+            set_text(actions, clip, layer, json!({"align": key}));
+        }
+    }
+}
+
+/// The grid of ready-made looks.
+fn text_presets(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, layer: usize, actions: &mut Actions) {
+    let t = app.tokens;
+    // ---- ready-made styles: "Aa" in each style's colours; a click puts that look on the text
+    ui.add_space(4.0);
+    label_line(ui, tl!("Ready-made styles"), &t);
+    let styles = crate::simple_lib::text_styles();
+    let cols = ((ui.available_width() - 2.0 * PAD) / 52.0).floor().max(1.0) as usize;
+    let rows = styles.len().div_ceil(cols);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * 52.0 + 6.0), Sense::hover());
+    for (i, (id, label, fill, outline, background, props)) in styles.into_iter().enumerate() {
+        let b = Rect::from_min_size(pos2(r.min.x + PAD + (i % cols) as f32 * 52.0, r.min.y + 4.0 + (i / cols) as f32 * 52.0), vec2(46.0, 46.0));
+        let resp = ui.interact(b, egui::Id::unique(("props-text-style", id)), Sense::click());
+        let name = crate::i18n::t(label);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        app.auto.add_response(&format!("props.textStyle.{id}"), &resp, name);
+        ui.painter().rect_filled(b, 8.0, if resp.hovered() { t.hover } else { t.field_bg });
+        if let Some(bg) = background {
+            ui.painter().rect_filled(Rect::from_center_size(b.center(), vec2(32.0, 22.0)), 4.0, bg);
+        }
+        let font = Tokens::semibold(18.0);
+        if let Some(o) = outline {
+            for d in [vec2(-1.2, 0.0), vec2(1.2, 0.0), vec2(0.0, -1.2), vec2(0.0, 1.2)] {
+                ui.painter().text(b.center() + d, Align2::CENTER_CENTER, "Aa", font.clone(), o);
+            }
+        }
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, "Aa", font, fill);
+        crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+        if resp.on_hover_text(name).clicked() {
+            // the plain look first, so one style's outline doesn't stay under the next
+            let mut all = json!({"faux_bold": false, "font_style": "Regular", "fill_color": "#ffffff", "stroke": false, "background": false, "shadow": false});
+            if let (Some(o), Some(p)) = (all.as_object_mut(), props.as_object()) {
+                for (k, v) in p {
+                    o.insert(k.clone(), v.clone());
+                }
+            }
+            set_text(actions, clip, layer, all);
+        }
+    }
+}
+
+/// "the cat sat" → "The Cat Sat".
+fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut start = true;
+    for ch in s.chars() {
+        if start && ch.is_alphabetic() {
+            out.extend(ch.to_uppercase());
+            start = false;
+        } else {
+            out.extend(ch.to_lowercase());
+            if ch.is_whitespace() {
+                start = true;
+            }
+        }
+    }
+    out
+}
+
+/// A button showing `letters` (B, U, I, TT…), lit while `on`. Returns whether it was clicked.
+fn toggle_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: Rect, letters: &str, on: bool, id: &str, name: &str) -> bool {
+    let t = app.tokens;
+    let resp = ui.interact(b, egui::Id::unique(("props-toggle", id)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    app.auto.add_response(id, &resp, name);
+    ui.painter().rect_filled(
+        b,
+        5.0,
+        if on {
+            t.accent.gamma_multiply(0.35)
+        } else if resp.hovered() {
+            t.hover
+        } else {
+            t.field_bg
+        },
+    );
+    let font = match letters {
+        "B" => Tokens::semibold(15.0),
+        _ => Tokens::ui(14.0),
+    };
+    ui.painter().text(b.center(), Align2::CENTER_CENTER, letters, font, if on { t.text } else { t.text_dim });
+    if letters == "U" {
+        ui.painter().line_segment([b.center() + vec2(-5.0, 9.0), b.center() + vec2(5.0, 9.0)], Stroke::new(1.3, if on { t.text } else { t.text_dim }));
+    }
+    crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+    resp.on_hover_text(name).clicked()
+}
+
+/// A colour swatch with a ▾ that opens a colour picker. Returns the colour chosen.
+fn colour_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: Rect, c: Color32, id: &str, name: &str) -> Option<Color32> {
+    let t = app.tokens;
+    let resp = ui.interact(b, egui::Id::unique(("props-colour", id)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, format!("{name}: {}", hex(c))));
+    app.auto.add_response(id, &resp, name);
+    ui.painter().rect_filled(b, 4.0, t.field_bg);
+    let sw = Rect::from_min_max(b.min + vec2(4.0, 4.0), pos2(b.max.x - 24.0, b.max.y - 4.0));
+    ui.painter().rect_filled(sw, 2.0, c);
+    let ch = pos2(b.max.x - 12.0, b.center().y);
+    ui.painter().line_segment([ch + vec2(-4.0, -2.0), ch + vec2(0.0, 2.0)], Stroke::new(1.4, t.text_dim));
+    ui.painter().line_segment([ch + vec2(0.0, 2.0), ch + vec2(4.0, -2.0)], Stroke::new(1.4, t.text_dim));
+    crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+    let mut out = None;
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let mut picked = c;
+        if egui::color_picker::color_picker_color32(ui, &mut picked, egui::color_picker::Alpha::Opaque) && picked != c {
+            out = Some(picked);
+        }
+    });
+    out
 }

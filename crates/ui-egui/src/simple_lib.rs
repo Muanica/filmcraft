@@ -58,6 +58,12 @@ struct TextStyle {
     props: fn() -> Value,
 }
 
+/// The text styles, for the Properties panel's preset grid: (id, label, fill, outline, background,
+/// the properties that make the style).
+pub(crate) fn text_styles() -> Vec<(&'static str, &'static str, Color32, Option<Color32>, Option<Color32>, Value)> {
+    TEXT_STYLES.iter().map(|s| (s.id, s.label, s.fill, s.outline, s.background, (s.props)())).collect()
+}
+
 const TEXT_STYLES: [TextStyle; 6] = [
     TextStyle { id: "plain", label: "Plain", fill: Color32::WHITE, outline: None, background: None, size: 90.0, props: || json!({}) },
     TextStyle {

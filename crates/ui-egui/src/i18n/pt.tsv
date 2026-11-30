@@ -3777,3 +3777,20 @@
 	Duration: {from} → {to}	Duração: {from} → {to}
 	Increase {name}	Aumentar {name}
 	Decrease {name}	Diminuir {name}
+	Font size	Tamanho da fonte
+	Case	Caixa
+	Letters	Caractere
+	Lines	Linha
+	Ready-made styles	Estilo predefinido
+	Type your text	Escreva o seu texto
+	Bold	Negrito
+	Italic	Itálico
+	Letter spacing	Espaço entre letras
+	Line spacing	Espaço entre linhas
+	All capitals	Tudo em maiúsculas
+	All small letters	Tudo em minúsculas
+	Capital at each word	Maiúscula em cada palavra
+	Align text left	Alinhar texto à esquerda
+	Align text right	Alinhar texto à direita
+	Centre text	Centrar texto
+	Justify text	Justificar texto
