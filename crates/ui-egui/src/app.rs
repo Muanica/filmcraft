@@ -46,6 +46,7 @@ impl FilmcraftApp {
             dialog: recovery.then_some(Dialog::Recovery),
             updates_rt: Default::default(),
             file_dialogs: Default::default(),
+            simple_export: Default::default(),
             native_dialog: None,
             overwrite_prompt: None,
             auto: Default::default(),

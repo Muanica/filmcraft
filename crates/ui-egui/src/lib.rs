@@ -76,6 +76,7 @@ pub mod scrub;
 mod shuttle;
 pub mod simple_bar;
 pub mod simple_captions;
+pub mod simple_export;
 pub mod simple_fx;
 pub mod simple_lib;
 pub mod source_playback;
@@ -236,6 +237,8 @@ pub struct FilmcraftApp {
     pub dialog: Option<Dialog>,
     pub(crate) updates_rt: updates_ui::Runtime,
     pub file_dialogs: panels::file_dialogs::FileDialogState,
+    /// The Simple workspace's Export window.
+    pub simple_export: simple_export::SimpleExport,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
     /// A save dialog's answer waiting for Replace or Cancel ([`native_dialogs`]).
