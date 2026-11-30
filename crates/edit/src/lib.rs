@@ -495,6 +495,45 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
     Ok(ids)
 }
 
+/// Insert `item` on `track` alone, as a magnetic main track does: the clip under its start is
+/// split, the later clips of the track move along by its length, and their linked clips (their
+/// sound on an audio track) move with them, split where needed. No other track moves or is cut,
+/// so music and voice-over under the picture stay where they are. Refused, with nothing changed,
+/// when a moving linked clip would land on another clip of its own track.
+pub fn insert_on_track(seq: &mut Sequence, track: TrackId, item: TrackItem, ctx: &mut EditCtx) -> Result<ClipId> {
+    let at = item.start;
+    let dur = item.duration;
+    let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
+    if tr.locked {
+        return Err(EditError::Locked);
+    }
+    // the clip under `at` and its linked partners, cut together so the pieces stay linked
+    let mut cut: Vec<ClipId> = Vec::new();
+    if let Some(under) = tr.items.iter().find(|i| i.start < at && at < i.end()) {
+        cut.push(under.id);
+        if let Some(l) = under.link {
+            cut.extend(
+                seq.all_tracks()
+                    .filter(|t| t.id != track)
+                    .flat_map(|t| t.items.iter())
+                    .filter(|i| i.link == Some(l) && i.start < at && at < i.end())
+                    .map(|i| i.id),
+            );
+        }
+    }
+    let before = seq.clone();
+    if !cut.is_empty() {
+        razor_items(seq, &cut, at, ctx);
+    }
+    if !shift_with_links(seq, track, at, Tick(-dur.0)) {
+        *seq = before;
+        return Err(EditError::Other("the sound of the later clips would land on other sound".into()));
+    }
+    let id = item.id;
+    place(track_mut(seq, track)?, item);
+    Ok(id)
+}
+
 /// Add Edit (razor) at `t` on the given tracks (all unlocked tracks when empty). Returns new ids.
 pub fn razor(seq: &mut Sequence, tracks: &[TrackId], t: Tick, ctx: &mut EditCtx) -> Vec<ClipId> {
     let mut links = HashMap::new();

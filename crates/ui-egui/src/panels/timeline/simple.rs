@@ -16,6 +16,7 @@
 //!   block, the others keep their tracks and move by the same time (one that would land on
 //!   another clip goes to a new track).
 //! - A scroll bar under the tracks (its ends zoom), and the view follows the playhead while playing.
+//! - An up-and-down scroll bar right of the tracks when they don't fit.
 //!
 //! The professional Timeline (`super::show`) is untouched; this one draws the same sequence and
 //! edits it only through engine commands. Automation ids: `timeline.simple` (the area),
@@ -49,6 +50,8 @@ const EDGE: f32 = 8.0;
 const SNAP: f32 = 9.0;
 /// The scroll bar's strip under the tracks.
 const BAR_H: f32 = 18.0;
+/// The up-and-down scroll bar's strip right of the tracks.
+const VBAR_W: f32 = 12.0;
 /// The band under a main-track clip's pictures that shows its sound.
 const SOUND_H: f32 = 18.0;
 /// The transition the button on a cut adds.
@@ -174,7 +177,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, 0.0, t.tl_bg);
-    let content = Rect::from_min_max(pos2(rect.min.x + HEADER_W, rect.min.y + RULER_H), rect.max - vec2(4.0, BAR_H));
+    let content = Rect::from_min_max(pos2(rect.min.x + HEADER_W, rect.min.y + RULER_H), rect.max - vec2(VBAR_W + 2.0, BAR_H));
     app.last_timeline_width = content.width();
     super::animate_view(app, &ctx, content, seq_id, seq);
     let view = build(app, seq, rect, content);
@@ -218,6 +221,19 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // the scroll bar: drag it along, its ends zoom, a press beside it jumps there
     let bar = Rect::from_min_max(pos2(content.min.x, rect.max.y - BAR_H + 4.0), pos2(content.max.x, rect.max.y - 4.0));
     super::scrollbars::zoom_scrollbar(app, ui, bar, extent(seq.duration().seconds()), &t);
+    // the up-and-down scroll bar, when the rows don't fit: drag it, or press beside it to jump
+    let vbar = Rect::from_min_max(pos2(content.max.x + 1.0, content.min.y + 2.0), pos2(content.max.x + 1.0 + VBAR_W, content.max.y - 2.0));
+    let mut v = app.ui.timeline.v_scroll;
+    if let Some(r) = super::scrollbars::vertical_scrollbar(ui, vbar, &mut v, view.max_off, true, &t, "simple") {
+        app.ui.timeline.v_scroll = v;
+        app.auto.add_response("timeline.simple.vScrollBar", &r, tl!("Tracks scroll bar"));
+        let (value, max) = (f64::from(view.max_off - v), f64::from(view.max_off));
+        r.widget_info(move || {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Slider, true, tl!("Tracks scroll bar"));
+            info.value = Some(if max > 0.0 { value / max * 100.0 } else { 0.0 });
+            info
+        });
+    }
     if seq.video_tracks.first().is_none_or(|v1| v1.items.is_empty())
         && seq.audio_tracks.iter().all(|a| a.items.is_empty())
         && let Some(m) = view.main()
@@ -1127,6 +1143,10 @@ fn move_target(app: &FilmcraftApp, view: &View, seq: &Sequence, clip: ClipId, gr
 
 /// `start` snapped to the playhead and to the other clips' ends when within [`SNAP`] points.
 fn snap_start(app: &FilmcraftApp, view: &View, seq: &Sequence, clip: ClipId, start: Tick, dur: Tick) -> Tick {
+    // the toolbar's Snap switch
+    if !app.session.state.snapping {
+        return seq.settings.frame_rate.snap(start);
+    }
     let mut points = vec![app.session.playhead(), Tick::ZERO];
     for tr in seq.all_tracks() {
         for i in tr.items.iter().filter(|i| i.id != clip) {

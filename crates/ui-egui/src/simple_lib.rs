@@ -836,17 +836,139 @@ pub fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     crate::panels::timeline::simple::show(app, &mut child, rest);
 }
 
-/// (command, label, icon) of the toolbar's buttons, left to right; `None` is a divider.
-const TOOLS: [Option<(&str, &str, Icon)>; 7] = [
+/// (id, label, icon) of the toolbar's buttons, left to right; `None` is a divider. An id is an
+/// engine or UI command, or a `simple.*` action of this toolbar (see [`run_tool`]).
+const TOOLS: [Option<(&str, &str, Icon)>; 14] = [
+    Some(("file.import", "Import", Icon::Plus)),
+    None,
     Some(("edit.undo", "Undo", Icon::Undo)),
     Some(("edit.redo", "Redo", Icon::Redo)),
     None,
     Some(("sequence.addEdit", "Split", Icon::Razor)),
+    Some(("simple.deleteLeft", "Delete left of the playhead", Icon::Razor)),
+    Some(("simple.deleteRight", "Delete right of the playhead", Icon::Razor)),
     Some(("edit.rippleDelete", "Delete", Icon::Trash)),
+    None,
+    Some(("markers.add", "Add Marker", Icon::Marker)),
     Some(("edit.duplicate", "Duplicate", Icon::NewItem)),
+    Some(("simple.freeze", "Freeze frame", Icon::Stopwatch)),
     None,
 ];
+/// The switches right of the tools: (id, label, icon); lit while on.
+const SWITCHES: [(&str, &str, Icon); 3] = [
+    ("voiceover.recordToggle", "Record voice-over", Icon::Mic),
+    ("sequence.snap", "Snap", Icon::Magnet),
+    ("sequence.linkedSelection", "Link picture and sound", Icon::Link),
+];
 const ZOOM: [(&str, &str, Icon); 2] = [("view.zoomOut", "Zoom Out", Icon::Zoom), ("view.zoomIn", "Zoom In", Icon::Plus)];
+
+/// The clip the playhead-trim buttons work on: the first selected clip under the playhead, else
+/// the main track's clip there; with whether it is on the main track.
+fn trim_target(app: &FilmcraftApp) -> Option<(filmcraft_project::ClipId, Tick, Tick, bool)> {
+    let q = app.session.active_sequence()?;
+    let ph = app.session.playhead();
+    let inside = |it: &filmcraft_project::TrackItem| it.start < ph && ph < it.end();
+    let main = q.video_tracks.first().map(|t| t.id);
+    app.session
+        .state
+        .selection
+        .iter()
+        .find_map(|c| q.find_item(*c).filter(|(_, it)| inside(it)).map(|(tr, it)| (it.id, it.start, it.end(), Some(tr) == main)))
+        .or_else(|| q.video_tracks.first().and_then(|v1| v1.item_at(ph)).filter(|it| inside(it)).map(|it| (it.id, it.start, it.end(), true)))
+}
+
+/// Whether the toolbar's `simple.*` action `id` can run now.
+fn tool_enabled(app: &FilmcraftApp, id: &str) -> bool {
+    match id {
+        "simple.deleteLeft" | "simple.deleteRight" => trim_target(app).is_some(),
+        "simple.freeze" => app.session.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|t| t.item_at(app.session.playhead()).is_some())),
+        _ => id.starts_with("view.") || id == "voiceover.recordToggle" || app.session.is_enabled(id),
+    }
+}
+
+/// Whether the switch `id` is on.
+fn switch_on(app: &FilmcraftApp, id: &str) -> bool {
+    match id {
+        "voiceover.recordToggle" => app.session.voiceover.recording(),
+        "sequence.snap" => app.session.state.snapping,
+        "sequence.linkedSelection" => app.session.state.linked_selection,
+        _ => false,
+    }
+}
+
+/// Run the toolbar's button `id`.
+fn run_tool(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) {
+    let r: Result<(), String> = match id {
+        // the main track closes the gap a delete or a duplicate leaves
+        "edit.rippleDelete" => {
+            crate::panels::timeline::simple::delete_selection(app);
+            Ok(())
+        }
+        "edit.duplicate" => app.session.execute("timeline.magnetic", json!({"command": "edit.duplicate", "params": {}})).map(drop).map_err(|e| e.to_string()),
+        // the part of the clip before (after) the playhead goes, and on the main track the rest closes up
+        "simple.deleteLeft" | "simple.deleteRight" => match trim_target(app) {
+            Some((clip, start, end, main)) => {
+                let ph = app.session.playhead();
+                let head = id == "simple.deleteLeft";
+                let delta = if head { ph - start } else { ph - end };
+                let p = json!({"clip": clip.0, "edge": if head { "in" } else { "out" }, "mode": "regular", "delta": delta.0, "linked": true});
+                let r = if main {
+                    app.session.execute("timeline.magnetic", json!({"command": "timeline.trim", "params": p}))
+                } else {
+                    app.session.execute("timeline.trim", p)
+                };
+                r.map(drop).map_err(|e| e.to_string())
+            }
+            None => Err(tl!("Place the playhead over a clip").to_string()),
+        },
+        // a still of the frame under the playhead, three seconds long, pushes the rest along
+        "simple.freeze" => app.session.execute("clip.insertFrameHoldSegment", json!({"seconds": 3.0, "ownTrack": true})).map(drop).map_err(|e| e.to_string()),
+        "voiceover.recordToggle" => crate::panels::voiceover::toggle(app, None).map(drop),
+        // Split cuts the selected clips at the playhead, or every track's clip there when none is selected
+        "sequence.addEdit" if app.session.state.selection.is_empty() => crate::menus::invoke(app, ctx, "sequence.addEditAllTracks", json!({})).map(drop),
+        _ => crate::menus::invoke(app, ctx, id, json!({})).map(drop),
+    };
+    if let Err(e) = r {
+        app.ui.status = e;
+    }
+}
+
+/// The toolbar's own drawings for buttons the icon set has none for; false for the others.
+fn paint_tool_icon(p: &egui::Painter, r: Rect, id: &str, color: Color32) -> bool {
+    let s = Stroke::new(1.5, color);
+    let c = r.center();
+    match id {
+        // a cut line and a bracket on the side that goes, with that side crossed out
+        "simple.deleteLeft" | "simple.deleteRight" => {
+            let left = id == "simple.deleteLeft";
+            let side = if left { -1.0 } else { 1.0 };
+            p.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], s);
+            let x = c.x + side * 6.0;
+            p.line_segment([pos2(x, c.y - 6.0), pos2(x, c.y + 6.0)], s);
+            p.line_segment([pos2(x, c.y - 6.0), pos2(x - side * 3.0, c.y - 6.0)], s);
+            p.line_segment([pos2(x, c.y + 6.0), pos2(x - side * 3.0, c.y + 6.0)], s);
+            let gone = c.x + side * 3.5;
+            p.line_segment([pos2(gone - 2.0, c.y - 2.0), pos2(gone + 2.0, c.y + 2.0)], Stroke::new(1.2, color));
+            p.line_segment([pos2(gone - 2.0, c.y + 2.0), pos2(gone + 2.0, c.y - 2.0)], Stroke::new(1.2, color));
+            true
+        }
+        // a snowflake: three crossing strokes
+        "simple.freeze" => {
+            for k in 0..3 {
+                let a = std::f32::consts::PI / 3.0 * k as f32 + std::f32::consts::FRAC_PI_2;
+                let d = vec2(a.cos(), a.sin()) * 7.0;
+                p.line_segment([c - d, c + d], s);
+            }
+            true
+        }
+        // a minus beside Zoom In's plus
+        "view.zoomOut" => {
+            p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.6, color));
+            true
+        }
+        _ => false,
+    }
+}
 
 fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
     let t = app.tokens;
@@ -854,21 +976,33 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
     ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, t.field_border));
     let mut clicked: Option<&str> = None;
     let mut x = bar.min.x + 8.0;
-    let mut button = |app: &mut FilmcraftApp, ui: &egui::Ui, x: f32, cmd: &'static str, label: &str, icon: Icon| {
+    let mut button = |app: &mut FilmcraftApp, ui: &egui::Ui, x: f32, cmd: &'static str, label: &str, icon: Icon, switch: bool| {
         let r = Rect::from_center_size(pos2(x + 14.0, bar.center().y), vec2(28.0, 28.0));
-        let enabled = cmd.starts_with("view.") || app.session.is_enabled(cmd);
+        let enabled = tool_enabled(app, cmd);
+        let on = switch && switch_on(app, cmd);
         let resp = ui.interact(r, egui::Id::unique(("simple-tool", cmd)), if enabled { Sense::click() } else { Sense::hover() });
         let name = crate::i18n::t(label);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+        resp.widget_info(|| {
+            if switch {
+                egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, name)
+            } else {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+            }
+        });
         app.auto.add_response(&format!("simple.toolbar.{cmd}"), &resp, name);
-        if enabled && resp.hovered() {
+        if on {
+            ui.painter().rect_filled(r, 4.0, t.accent.gamma_multiply(0.25));
+        } else if enabled && resp.hovered() {
             ui.painter().rect_filled(r, 4.0, t.hover);
         }
-        let color = if enabled { t.text } else { t.text_dim.gamma_multiply(0.6) };
-        if cmd == "view.zoomOut" {
-            // a minus beside Zoom In's plus (the icon set has no minus)
-            ui.painter().line_segment([r.center() - vec2(6.0, 0.0), r.center() + vec2(6.0, 0.0)], Stroke::new(1.6, color));
+        let color = if on {
+            t.accent
+        } else if enabled {
+            t.text
         } else {
+            t.text_dim.gamma_multiply(0.6)
+        };
+        if !paint_tool_icon(ui.painter(), r, cmd, color) {
             icons::paint(ui.painter(), r.shrink(5.0), icon, color);
         }
         crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
@@ -880,7 +1014,7 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
     for tool in TOOLS {
         match tool {
             Some((cmd, label, icon)) => {
-                button(app, ui, x, cmd, label, icon);
+                button(app, ui, x, cmd, label, icon, false);
                 x += 32.0;
             }
             None => {
@@ -889,30 +1023,27 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
             }
         }
     }
-    // − [slider] +
-    let x = bar.max.x - 8.0 - 32.0 * 2.0 - ZOOM_SLIDER_W;
+    // [mic] | [snap] [link] | − [slider] +
+    let zx = bar.max.x - 8.0 - 32.0 * 2.0 - ZOOM_SLIDER_W;
+    let mut sx = zx - 12.0 - 32.0 * SWITCHES.len() as f32 - 10.0;
+    for (i, (cmd, label, icon)) in SWITCHES.into_iter().enumerate() {
+        if sx > x {
+            button(app, ui, sx, cmd, label, icon, true);
+        }
+        sx += 32.0;
+        if i == 0 {
+            ui.painter().line_segment([pos2(sx + 4.0, bar.min.y + 8.0), pos2(sx + 4.0, bar.max.y - 8.0)], Stroke::new(1.0, t.field_border));
+            sx += 10.0;
+        }
+    }
+    ui.painter().line_segment([pos2(zx - 8.0, bar.min.y + 8.0), pos2(zx - 8.0, bar.max.y - 8.0)], Stroke::new(1.0, t.field_border));
     let [(out_cmd, out_label, out_icon), (in_cmd, in_label, in_icon)] = ZOOM;
-    button(app, ui, x, out_cmd, out_label, out_icon);
-    button(app, ui, x + 32.0 + ZOOM_SLIDER_W, in_cmd, in_label, in_icon);
-    zoom_slider(app, ui, Rect::from_min_size(pos2(x + 32.0, bar.min.y), vec2(ZOOM_SLIDER_W, bar.height())));
+    button(app, ui, zx, out_cmd, out_label, out_icon, false);
+    button(app, ui, zx + 32.0 + ZOOM_SLIDER_W, in_cmd, in_label, in_icon, false);
+    zoom_slider(app, ui, Rect::from_min_size(pos2(zx + 32.0, bar.min.y), vec2(ZOOM_SLIDER_W, bar.height())));
     if let Some(cmd) = clicked {
         let ctx = ui.ctx().clone();
-        match cmd {
-            // the main track closes the gap a delete or a duplicate leaves
-            "edit.rippleDelete" => crate::panels::timeline::simple::delete_selection(app),
-            "edit.duplicate" => {
-                if let Err(e) = app.session.execute("timeline.magnetic", json!({"command": "edit.duplicate", "params": {}})) {
-                    app.ui.status = e.to_string();
-                }
-            }
-            _ => {
-                // Split cuts the selected clips at the playhead, or every track's clip there when none is selected
-                let cmd = if cmd == "sequence.addEdit" && app.session.state.selection.is_empty() { "sequence.addEditAllTracks" } else { cmd };
-                if let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({})) {
-                    app.ui.status = e;
-                }
-            }
-        }
+        run_tool(app, &ctx, cmd);
     }
 }
 

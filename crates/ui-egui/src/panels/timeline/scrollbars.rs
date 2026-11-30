@@ -117,23 +117,35 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
     crate::widgets::zoom_thumb_cursor(ui, &resp, thumb, matches!(app.tl.drag, Some(Drag::ZoomBar { mode: 1 | 2, .. })));
 }
 
-pub(super) fn vertical_scrollbar(ui: &mut egui::Ui, bar: Rect, value: &mut f32, max: f32, invert: bool, t: &Tokens, id: &str) {
+/// An up-and-down scroll bar over `bar` for a view that scrolls `max` points: drag the thumb, or
+/// press beside it to jump there. `invert`: `value` counts up from the bottom. Nothing is drawn
+/// when everything fits.
+pub(super) fn vertical_scrollbar(ui: &mut egui::Ui, bar: Rect, value: &mut f32, max: f32, invert: bool, t: &Tokens, id: &str) -> Option<egui::Response> {
     if max <= 0.5 || bar.height() < 20.0 {
-        return;
+        return None;
     }
-    let p = ui.painter();
     let frac_vis = bar.height() / (bar.height() + max);
     let h = (bar.height() * frac_vis).max(18.0);
-    let pos = if invert { 1.0 - *value / max } else { *value / max };
-    let y = bar.min.y + (bar.height() - h) * pos;
-    let track = bar.shrink2(vec2(2.0, 0.0));
-    let thumb = Rect::from_min_size(pos2(track.min.x, y), vec2(track.width(), h));
-    p.rect_filled(track, track.width() / 2.0, t.separator);
-    let hover = ui.rect_contains_pointer(thumb);
-    p.rect_filled(thumb, thumb.width() / 2.0, if hover { t.scroll_thumb_hover } else { t.scroll_thumb });
-    let resp = ui.interact(bar, egui::Id::unique(("tl-vs", id)), Sense::drag());
-    if resp.dragged() {
-        let d = resp.drag_delta().y / (bar.height() - h).max(1.0) * max;
+    let span = (bar.height() - h).max(1.0);
+    let resp = ui.interact(bar, egui::Id::unique(("tl-vs", id)), Sense::click_and_drag());
+    // a press beside the thumb centres it there; a drag then carries on from that place
+    let pos_of = |v: f32| if invert { 1.0 - v / max } else { v / max };
+    let thumb_at = |v: f32| Rect::from_min_size(pos2(bar.min.x, bar.min.y + span * pos_of(v)), vec2(bar.width(), h));
+    if (resp.drag_started() || resp.clicked())
+        && let Some(p) = resp.interact_pointer_pos()
+        && !thumb_at(*value).contains(p)
+    {
+        let frac = ((p.y - bar.min.y - h / 2.0) / span).clamp(0.0, 1.0);
+        *value = if invert { (1.0 - frac) * max } else { frac * max };
+    } else if resp.dragged() {
+        let d = resp.drag_delta().y / span * max;
         *value = (*value + if invert { -d } else { d }).clamp(0.0, max);
     }
+    let p = ui.painter();
+    let track = bar.shrink2(vec2(2.0, 0.0));
+    let thumb = thumb_at(*value).shrink2(vec2(2.0, 0.0));
+    p.rect_filled(track, track.width() / 2.0, t.separator);
+    let lit = resp.hovered() || resp.dragged();
+    p.rect_filled(thumb, thumb.width() / 2.0, if lit { t.scroll_thumb_hover } else { t.vertical_scroll_thumb });
+    Some(resp)
 }

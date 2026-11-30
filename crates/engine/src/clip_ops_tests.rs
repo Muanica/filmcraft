@@ -1471,3 +1471,43 @@ fn rename_takes_several_clips() {
     s.execute("clip.rename", json!({"clips": ids, "name": "Both"})).unwrap();
     assert_eq!(s.history.undo.len(), undo);
 }
+
+/// A frame hold inserted on its own track (the Simple timeline's Freeze) pushes the later clips of
+/// that track and their sound along, but leaves every other track as it was: music under the
+/// picture is neither cut nor moved.
+#[test]
+fn a_frame_hold_on_its_own_track_leaves_other_tracks_alone() {
+    let mut s = demo();
+    let q = s.active_sequence().unwrap();
+    let first = q.video_tracks[0].items[0].clone();
+    let t = first.start + Tick(first.duration.0 / 2);
+    // every track but V1 and the tracks holding V1's linked sound
+    let v1_links: Vec<u64> = q.video_tracks[0].items.iter().filter_map(|i| i.link).collect();
+    let untouched = |s: &Session| -> Vec<(filmcraft_project::TrackId, Vec<(Tick, Tick)>)> {
+        let q = s.active_sequence().unwrap();
+        q.all_tracks()
+            .skip(1)
+            .filter(|tr| !tr.items.iter().any(|i| i.link.is_some_and(|l| v1_links.contains(&l))))
+            .map(|tr| (tr.id, tr.items.iter().map(|i| (i.start, i.duration)).collect()))
+            .collect()
+    };
+    let others = untouched(&s);
+    assert!(others.iter().any(|(_, items)| !items.is_empty()), "the demo has music on a track of its own");
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    let t = s.playhead();
+    s.state.selection.clear();
+    let r = s.execute("clip.insertFrameHoldSegment", json!({"seconds": 3.0, "ownTrack": true})).unwrap();
+    let seg = clip(&s, r["clip"].as_u64().unwrap());
+    assert!(seg.frame_hold.is_some() && seg.start == t, "the hold starts at the playhead, not at its length");
+    assert_eq!(untouched(&s), others, "other tracks are not cut or moved");
+    // each V1 clip's linked sound still starts with it
+    let q = s.active_sequence().unwrap();
+    for v in q.video_tracks[0].items.iter().filter(|i| i.link.is_some()) {
+        for a in q.audio_tracks.iter().flat_map(|tr| tr.items.iter()).filter(|a| a.link == v.link) {
+            assert_eq!(a.start, v.start, "sound stays with its picture");
+        }
+    }
+    q.check().unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(untouched(&s), others);
+}

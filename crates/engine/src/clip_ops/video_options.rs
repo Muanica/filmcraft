@@ -118,7 +118,12 @@ pub(crate) fn add_frame_hold(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    // `seconds` is the hold's length here, not a time: the time comes from `time` / `frame` / `timecode`
+    let mut when = p.clone();
+    if let Some(o) = when.as_object_mut() {
+        o.remove("seconds");
+    }
+    let t = time_p(s, &when, "").unwrap_or(s.playhead());
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let rate = q.settings.frame_rate;
     let pick = |c: &ClipId| q.video_tracks.iter().find_map(|tr| tr.item(*c).filter(|i| i.start <= t && t < i.end()).map(|i| (tr.id, i.clone())));
@@ -131,6 +136,7 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     let secs = f64_p(p, "seconds").unwrap_or(2.0);
     let dur = rate.snap_nearest(Tick((secs * TICKS_PER_SECOND as f64).round() as i64)).max(rate.frame_duration());
     let hold = it.moving_source_time_at(t);
+    let own = p.get("ownTrack").and_then(Value::as_bool).unwrap_or(false);
     let id = s.edit_sequence("Insert Frame Hold Segment", |q, ctx, st| {
         let mut seg = it.clone();
         seg.id = ClipId(ctx.alloc());
@@ -140,7 +146,8 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
         seg.frame_hold = Some(hold);
         seg.link = None;
         seg.markers.clear();
-        let ids = edit::insert(q, vec![(track, seg)], ctx)?;
+        // `ownTrack`: only this track and its clips' linked sound move (the Simple timeline)
+        let ids = if own { vec![edit::insert_on_track(q, track, seg, ctx)?] } else { edit::insert(q, vec![(track, seg)], ctx)? };
         st.selection = ids.clone();
         Ok(ids[0])
     })?;

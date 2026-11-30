@@ -196,7 +196,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Insert Frame Hold Segment",
             &["Clip", "Video Options"],
             None,
-            r#"{"clip":id?,"time":ticks?,"seconds":f64=2}"#,
+            r#"{"clip":id?,"time":ticks?,"seconds":f64=2,"ownTrack":bool=false} (ownTrack: only the clip's track and its clips' linked sound move; other tracks stay as they are)"#,
             has_seq,
             insert_frame_hold_segment,
         ),
