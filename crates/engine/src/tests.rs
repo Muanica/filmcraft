@@ -331,6 +331,67 @@ fn zero_fps_is_refused() {
 }
 
 #[test]
+fn magnetic_main_track_closes_gaps_with_its_sound() {
+    let mut s = demo();
+    let v1 = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let mut r: Vec<(i64, i64, Option<u64>)> = q.video_tracks[0].items.iter().map(|i| (i.start.0, i.end().0, i.link)).collect();
+        r.sort();
+        r
+    };
+    let before = v1(&s);
+    let middle = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    let undo = s.history.undo.len();
+    let out = s.execute("timeline.magnetic", json!({"command": "edit.clear", "params": {"clips": [middle]}})).unwrap();
+    assert!(out["gapsClosed"].as_u64().unwrap() >= 1);
+    let after = v1(&s);
+    assert_eq!(after.len(), before.len() - 1);
+    assert_eq!(after[0].0, 0, "the main track starts at the beginning");
+    assert!(after.windows(2).all(|w| w[0].1 == w[1].0), "no gaps left on the main track: {after:?}");
+    // each clip's linked sound starts with it
+    let q = s.active_sequence().unwrap();
+    for (start, _, link) in &after {
+        if let Some(l) = link {
+            let sound = q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.link == Some(*l));
+            assert!(sound.is_none_or(|i| i.start.0 == *start), "the sound moved with its picture");
+        }
+    }
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    s.undo();
+    assert_eq!(v1(&s), before);
+    assert!(s.execute("timeline.magnetic", json!({"command": "timeline.magnetic"})).is_err());
+}
+
+#[test]
+fn magnetic_reorder_moves_a_clip_and_its_sound() {
+    let mut s = demo();
+    let main = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let mut r: Vec<(i64, i64, u64, Option<u64>)> = q.video_tracks[0].items.iter().map(|i| (i.start.0, i.end().0, i.id.0, i.link)).collect();
+        r.sort();
+        r
+    };
+    let before = main(&s);
+    let last = before.last().unwrap().2;
+    let undo = s.history.undo.len();
+    s.execute("timeline.magnetic", json!({"reorder": {"clip": last, "index": 0}})).unwrap();
+    let after = main(&s);
+    assert_eq!(after[0].2, last, "the last clip comes first");
+    assert_eq!(after[0].0, 0);
+    assert!(after.windows(2).all(|w| w[0].1 == w[1].0), "back to back: {after:?}");
+    assert_eq!(after.len(), before.len());
+    let q = s.active_sequence().unwrap();
+    for (start, _, _, link) in &after {
+        if let Some(l) = link {
+            let sound = q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.link == Some(*l));
+            assert!(sound.is_none_or(|i| i.start.0 == *start), "the sound moved with its picture");
+        }
+    }
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert!(s.execute("timeline.magnetic", json!({"reorder": {"clip": 999_999, "index": 0}})).is_err());
+}
+
+#[test]
 fn effects_apply_takes_starting_values() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;

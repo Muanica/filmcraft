@@ -593,7 +593,7 @@ pub fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let rest = Rect::from_min_max(pos2(rect.min.x, bar.max.y), rect.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt("simple-timeline"));
     child.set_clip_rect(rest.intersect(ui.clip_rect()));
-    crate::panels::timeline::show(app, &mut child, rest);
+    crate::panels::timeline::simple::show(app, &mut child, rest);
 }
 
 /// (command, label, icon) of the toolbar's buttons, left to right; `None` is a divider.
@@ -649,19 +649,64 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
             }
         }
     }
-    let mut x = bar.max.x - 8.0 - 32.0 * ZOOM.len() as f32;
-    for (cmd, label, icon) in ZOOM {
-        button(app, ui, x, cmd, label, icon);
-        x += 32.0;
-    }
+    // − [slider] +
+    let x = bar.max.x - 8.0 - 32.0 * 2.0 - ZOOM_SLIDER_W;
+    let [(out_cmd, out_label, out_icon), (in_cmd, in_label, in_icon)] = ZOOM;
+    button(app, ui, x, out_cmd, out_label, out_icon);
+    button(app, ui, x + 32.0 + ZOOM_SLIDER_W, in_cmd, in_label, in_icon);
+    zoom_slider(app, ui, Rect::from_min_size(pos2(x + 32.0, bar.min.y), vec2(ZOOM_SLIDER_W, bar.height())));
     if let Some(cmd) = clicked {
         let ctx = ui.ctx().clone();
-        // Split cuts the selected clips at the playhead, or every track's clip there when none is selected
-        let cmd = if cmd == "sequence.addEdit" && app.session.state.selection.is_empty() { "sequence.addEditAllTracks" } else { cmd };
-        if let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({})) {
-            app.ui.status = e;
+        match cmd {
+            // the main track closes the gap a delete or a duplicate leaves
+            "edit.rippleDelete" => crate::panels::timeline::simple::delete_selection(app),
+            "edit.duplicate" => {
+                if let Err(e) = app.session.execute("timeline.magnetic", json!({"command": "edit.duplicate", "params": {}})) {
+                    app.ui.status = e.to_string();
+                }
+            }
+            _ => {
+                // Split cuts the selected clips at the playhead, or every track's clip there when none is selected
+                let cmd = if cmd == "sequence.addEdit" && app.session.state.selection.is_empty() { "sequence.addEditAllTracks" } else { cmd };
+                if let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({})) {
+                    app.ui.status = e;
+                }
+            }
         }
     }
+}
+
+const ZOOM_SLIDER_W: f32 = 120.0;
+
+/// The zoom slider: from the whole sequence in view (left) to frame by frame (right), on a
+/// logarithmic scale.
+fn zoom_slider(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect) {
+    let t = app.tokens;
+    let dur = app.session.active_sequence().map_or(60.0, |q| q.duration().seconds());
+    let lo = crate::panels::timeline::min_pps(dur, app.last_timeline_width).max(1e-3);
+    let hi = 24_000f64.max(lo * 2.0);
+    let v = &mut app.ui.timeline;
+    let frac = ((v.target_pps.max(lo).ln() - lo.ln()) / (hi.ln() - lo.ln())).clamp(0.0, 1.0) as f32;
+    let track = Rect::from_center_size(r.center(), vec2(r.width() - 8.0, 4.0));
+    let resp = ui.interact(r, egui::Id::unique("simple-zoom-slider"), Sense::click_and_drag());
+    let name = tl!("Zoom");
+    resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(frac), name));
+    app.auto.add_response("timeline.simple.zoom", &resp, name);
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+        let f = f64::from(((p.x - track.min.x) / track.width()).clamp(0.0, 1.0));
+        let pps = (lo.ln() + f * (hi.ln() - lo.ln())).exp();
+        let v = &mut app.ui.timeline;
+        // zoom around the playhead, as the keys do
+        let ph = app.session.playhead().seconds();
+        let x = (ph - v.scroll) * v.pps;
+        v.target_pps = pps;
+        v.target_scroll = (ph - x / pps).max(0.0);
+    }
+    let p = ui.painter();
+    p.rect_filled(track, 2.0, t.field_border);
+    p.rect_filled(Rect::from_min_max(track.min, pos2(track.min.x + track.width() * frac, track.max.y)), 2.0, t.text_dim);
+    p.circle_filled(pos2(track.min.x + track.width() * frac, track.center().y), 6.0, Color32::WHITE);
+    crate::dock::paint_widget_focus(p, &resp, &t);
 }
 
 #[cfg(test)]

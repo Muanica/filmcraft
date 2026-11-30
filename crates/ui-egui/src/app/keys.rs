@@ -195,6 +195,11 @@ impl FilmcraftApp {
                 }
                 continue;
             }
+            // The Simple workspace's Timeline deletes on a magnetic main track: no gap is left.
+            if self.ui.focused == PanelKind::Timeline && crate::simple_bar::active(self) && matches!(id.as_str(), "edit.clear" | "edit.rippleDelete") {
+                crate::panels::timeline::simple::delete_selection(self);
+                continue;
+            }
             // Mark In/Out in the Source monitor when it has focus.
             let params = if let Some(p) = clear {
                 p

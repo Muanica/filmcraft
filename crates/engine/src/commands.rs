@@ -3364,6 +3364,15 @@ fn build() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "timeline.magnetic",
+            "Edit on the Main Track",
+            [],
+            None,
+            r#"{"command":str?,"params":{}?,"track":"V1"|id?,"reorder":{"clip":id? (default: the clip the command added to the main track),"index":n}?} (runs the command, then closes every gap on the main track, its linked sound moving with it, as one undo step; with `reorder`, the clip goes to position `index` among the main track's clips; with no command, only closes the gaps)"#,
+            has_seq,
+            magnetic
+        ),
+        cmd!(
             "timeline.delete",
             "Delete Clips",
             [],
@@ -5128,6 +5137,83 @@ fn close_sequence_gaps(s: &mut Session) -> Result<Value> {
 }
 
 /// `sequence.closeGap`: ripple the gap on `track` at `t` closed (one undo step, "Ripple Delete").
+/// `timeline.magnetic`: a magnetic main track. Runs `command` (any edit: a delete, a trim, a move,
+/// a placement) and closes every gap the main track then has, moving the clips linked to its
+/// clips by the same amounts, all as one undo step named after the command.
+fn magnetic(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "timeline.magnetic";
+    let command = str_p(p, "command").map(str::to_string);
+    if command.as_deref() == Some(CMD) {
+        return Err(bad(CMD, "`command` can't be timeline.magnetic itself"));
+    }
+    let inner = p.get("params").cloned().unwrap_or_else(|| json!({}));
+    if !inner.is_object() {
+        return Err(bad(CMD, "`params` must be an object"));
+    }
+    let track = match p.get("track") {
+        None | Some(Value::Null) => {
+            s.active_sequence().and_then(|q| q.video_tracks.first()).map(|t| t.id).ok_or_else(|| bad(CMD, "the sequence has no video track"))?
+        }
+        Some(_) => track_p(s, p, "track", CMD)?.ok_or_else(|| bad(CMD, "need `track`"))?,
+    };
+    let label = command
+        .as_deref()
+        .and_then(find)
+        .map(|c| c.label)
+        .unwrap_or(if p.get("reorder").is_some_and(|r| !r.is_null()) { "Move Clip" } else { "Close Gaps" })
+        .to_string();
+    let reorder = match p.get("reorder") {
+        None | Some(Value::Null) => None,
+        Some(r) => {
+            let index = r.get("index").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "`reorder` needs `index`"))? as usize;
+            Some((r.get("clip").and_then(Value::as_u64).map(ClipId), index))
+        }
+    };
+    let ids = |s: &Session| s.active_sequence().and_then(|q| q.track(track)).map(|t| t.items.iter().map(|i| i.id).collect::<Vec<_>>()).unwrap_or_default();
+    let before = ids(s);
+    s.edit_group(&label, |s| {
+        let out = match &command {
+            Some(c) => s.execute(c, inner)?,
+            None => Value::Null,
+        };
+        if let Some((clip, index)) = reorder {
+            let now = ids(s);
+            let clip = clip.or_else(|| now.iter().find(|c| !before.contains(c)).copied()).ok_or_else(|| bad(CMD, "no clip to reorder: name `clip`"))?;
+            let mut order: Vec<(Tick, ClipId)> = s
+                .active_sequence()
+                .and_then(|q| q.track(track))
+                .map(|t| t.items.iter().filter(|i| i.id != clip).map(|i| (i.start, i.id)).collect())
+                .unwrap_or_default();
+            if order.len() == now.len() {
+                return Err(bad(CMD, format!("clip {} is not on the main track", clip.0)));
+            }
+            order.sort();
+            let mut order: Vec<ClipId> = order.into_iter().map(|o| o.1).collect();
+            order.insert(index.min(order.len()), clip);
+            s.edit_sequence("Reorder", |q, _, _| Ok(edit::arrange_track(q, track, &order)?))?;
+            return Ok(json!({"result": out, "gapsClosed": 0}));
+        }
+        // a locked main track keeps its gaps: the command's own edit still stands
+        let locked = s.active_sequence().and_then(|q| q.track(track)).is_none_or(|t| t.locked);
+        let closed = if locked {
+            0
+        } else {
+            let has_gap = s.active_sequence().and_then(|q| q.track(track)).is_some_and(|t| {
+                let mut r: Vec<(Tick, Tick)> = t.items.iter().map(|i| (i.start, i.end())).collect();
+                r.sort();
+                let mut end = Tick::ZERO;
+                r.iter().any(|(a, b)| {
+                    let gap = *a > end;
+                    end = end.max(*b);
+                    gap
+                })
+            });
+            if has_gap { s.edit_sequence("Close Gaps", |q, _, _| Ok(edit::close_gaps_with_links(q, track)?))? } else { 0 }
+        };
+        Ok(json!({"result": out, "gapsClosed": closed}))
+    })
+}
+
 fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
     s.edit_sequence("Ripple Delete", |q, _, st| {
         let before: Vec<(ClipId, Tick)> = q.track(tr).map(|x| x.items.iter().map(|i| (i.id, i.start)).collect()).unwrap_or_default();

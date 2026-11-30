@@ -35,6 +35,7 @@ mod layout;
 mod menus;
 mod ruler;
 mod scrollbars;
+pub(crate) mod simple;
 mod snap;
 mod waveforms;
 

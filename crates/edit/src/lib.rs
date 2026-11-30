@@ -165,6 +165,146 @@ pub fn shift_track_from(track: &mut Track, at: Tick, delta: Tick) {
     track.sort();
 }
 
+/// Close every gap on `track`, the one before its first clip included, as a magnetic main track
+/// does: each later clip on it moves back, and the clips linked to them (their sound on an audio
+/// track) move by the same amount, so picture and sound stay together. A gap whose closing would
+/// push a linked clip into another clip on its own track is left open. Other tracks do not move.
+/// Returns how many gaps were closed.
+pub fn close_gaps_with_links(seq: &mut Sequence, track: TrackId) -> Result<usize> {
+    let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
+    if tr.locked {
+        return Err(EditError::Locked);
+    }
+    let mut closed = 0;
+    let mut cursor = Tick::ZERO;
+    // one clip at a time, left to right; each pass re-reads the track the last shift changed
+    for n in 0.. {
+        let Some(tr) = seq.track(track) else { break };
+        let mut starts: Vec<(Tick, Tick)> = tr.items.iter().map(|i| (i.start, i.end())).collect();
+        starts.sort();
+        let Some(&(start, _)) = starts.get(n) else { break };
+        if start > cursor {
+            let delta = start - cursor;
+            if shift_with_links(seq, track, start, delta) {
+                closed += 1;
+            }
+        }
+        let Some(tr) = seq.track(track) else { break };
+        let mut ends: Vec<(Tick, Tick)> = tr.items.iter().map(|i| (i.start, i.end())).collect();
+        ends.sort();
+        cursor = ends.get(n).map_or(cursor, |e| e.1);
+    }
+    Ok(closed)
+}
+
+/// Lay the clips of `track` out back to back from the start in the order `order` gives (every
+/// clip of the track, each once), as reordering a magnetic main track does. Each clip's linked
+/// clips on other tracks move by the same amount as it; a transition between two clips that stay
+/// side by side moves with their cut, and one between clips that no longer meet is dropped.
+/// Refused, with nothing changed, when a linked clip would land on another clip of its track.
+pub fn arrange_track(seq: &mut Sequence, track: TrackId, order: &[ClipId]) -> Result<()> {
+    let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
+    if tr.locked {
+        return Err(EditError::Locked);
+    }
+    let mut want: Vec<ClipId> = order.to_vec();
+    let mut have: Vec<ClipId> = tr.items.iter().map(|i| i.id).collect();
+    want.sort_by_key(|c| c.0);
+    have.sort_by_key(|c| c.0);
+    if want != have {
+        return Err(EditError::Other("the new order must list every clip of the track once".into()));
+    }
+    // where each clip goes, and by how much it (and its linked clips) moves
+    let mut delta: HashMap<ClipId, Tick> = HashMap::new();
+    let mut link_delta: HashMap<u64, Tick> = HashMap::new();
+    let mut at = Tick::ZERO;
+    for c in order {
+        let it = tr.item(*c).ok_or(EditError::NoItem(*c))?;
+        let d = at - it.start;
+        delta.insert(*c, d);
+        if let Some(l) = it.link {
+            link_delta.insert(l, d);
+        }
+        at += it.duration;
+    }
+    let mut work = seq.clone();
+    for t in work.all_tracks_mut() {
+        if t.id == track {
+            for i in &mut t.items {
+                if let Some(d) = delta.get(&i.id) {
+                    i.start += *d;
+                }
+            }
+            // a transition keeps to its clips when they still meet: it moves with its first clip
+            let by_id: HashMap<ClipId, (Tick, Tick)> = t.items.iter().map(|i| (i.id, (i.start, i.end()))).collect();
+            for x in &mut t.transitions {
+                let meet = match (x.from, x.to) {
+                    (Some(a), Some(b)) => by_id.get(&a).zip(by_id.get(&b)).is_some_and(|(a, b)| a.1 == b.0),
+                    _ => true,
+                };
+                if let Some(d) = x.from.or(x.to).and_then(|c| delta.get(&c)).filter(|_| meet) {
+                    x.start += *d;
+                }
+            }
+            t.sort();
+            continue;
+        }
+        if t.locked && t.items.iter().any(|i| i.link.is_some_and(|l| link_delta.get(&l).is_some_and(|d| d.0 != 0))) {
+            return Err(EditError::Locked);
+        }
+        let mut moved = false;
+        for i in &mut t.items {
+            if let Some(d) = i.link.and_then(|l| link_delta.get(&l)) {
+                if i.start + *d < Tick::ZERO {
+                    return Err(EditError::Other("a clip's sound would start before the beginning".into()));
+                }
+                i.start += *d;
+                moved = true;
+            }
+        }
+        if moved {
+            t.sort();
+            if t.items.windows(2).any(|w| w[0].end() > w[1].start) {
+                return Err(EditError::Other(format!("the sound on {} would land on another clip", track_label(seq, t.id))));
+            }
+        }
+    }
+    *seq = work;
+    Ok(())
+}
+
+/// Move the clips of `track` from `at` on back by `delta`, with their linked clips on other
+/// tracks; nothing changes and `false` comes back when a linked clip would land on another clip.
+fn shift_with_links(seq: &mut Sequence, track: TrackId, at: Tick, delta: Tick) -> bool {
+    let Some(tr) = seq.track(track) else { return false };
+    let links: std::collections::HashSet<u64> = tr.items.iter().filter(|i| i.start >= at).filter_map(|i| i.link).collect();
+    let moving = |t: &Track, i: &TrackItem| t.id != track && i.link.is_some_and(|l| links.contains(&l));
+    for t in seq.all_tracks().filter(|t| t.id != track) {
+        for i in t.items.iter().filter(|i| moving(t, i)) {
+            if i.start < delta {
+                return false;
+            }
+            let to = TimeRange::new(i.start - delta, i.duration);
+            if t.items.iter().any(|o| !moving(t, o) && o.range().overlaps(&to)) {
+                return false;
+            }
+        }
+    }
+    for t in seq.all_tracks_mut() {
+        if t.id == track {
+            shift_track_from(t, at, Tick(-delta.0));
+        } else if t.items.iter().any(|i| i.link.is_some_and(|l| links.contains(&l))) {
+            for i in &mut t.items {
+                if i.link.is_some_and(|l| links.contains(&l)) {
+                    i.start -= delta;
+                }
+            }
+            t.sort();
+        }
+    }
+    true
+}
+
 /// Open a gap of `dur` at `at` (splitting an item that spans `at`).
 pub fn insert_track_gap(track: &mut Track, at: Tick, dur: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) {
     split_track_at(track, at, ctx, links);
