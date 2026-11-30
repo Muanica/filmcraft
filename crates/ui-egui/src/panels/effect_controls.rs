@@ -1153,6 +1153,11 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         crate::dock::placeholder(ui, rect, &t, tl!("Select a clip to see its properties"));
         return;
     };
+    // the Simple workspace has its own, larger layout
+    if crate::simple_bar::is_on() {
+        crate::panels::simple_props::show(app, ui, rect, &clips);
+        return;
+    }
     let ph = app.session.playhead();
     let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let mut actions: Vec<(String, Value)> = Vec::new();

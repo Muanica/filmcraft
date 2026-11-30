@@ -46,6 +46,7 @@ pub mod script;
 pub mod sequence_settings;
 pub mod settings;
 pub mod shortcuts_dialog;
+pub mod simple_props;
 pub mod slip_monitor;
 pub mod text;
 pub mod timecode;
