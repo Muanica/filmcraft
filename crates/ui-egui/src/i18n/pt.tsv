@@ -3808,3 +3808,11 @@
 	Blink	Piscar
 	Fade-in	Fade-in
 	Fade-out	Fade-out
+	Bit rate	Taxa de bits
+	Smaller file	Ficheiro menor
+	Recommended	Recomendado
+	Better picture	Melhor imagem
+	Frame rate	Taxa de quadros
+	As the video ({fps})	Como o vídeo ({fps})
+	MP4 video (H.264), the format every phone and computer plays	Vídeo MP4 (H.264), o formato que todos os telemóveis e computadores reproduzem
+	Length: {secs} s · Size: about {mb} MB	Duração: {secs} s · Tamanho: cerca de {mb} MB

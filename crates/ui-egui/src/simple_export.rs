@@ -3,7 +3,8 @@
 //! GPU rendering where the computer has them) at a size that follows the sequence's shape, so a
 //! vertical video stays vertical. Advanced… opens the full Export mode.
 //!
-//! Automation ids: `simple.export.name`, `.folder`, `.size.720`, `.size.1080`, `.start`,
+//! Automation ids: `simple.export.name`, `.folder`, `.size.720`, `.size.1080`, `.quality.<0|1|2>`,
+//! `.fps.<sequence|24|25|30|60>`, `.start`,
 //! `.advanced`, `.cancel`, `.open_folder`, `.close`.
 
 use egui::{Color32, Frame, Margin, ProgressBar, RichText};
@@ -21,6 +22,10 @@ pub struct SimpleExport {
     folder: String,
     /// The shorter side of the picture: 720 or 1080.
     short_side: u32,
+    /// Bit rate: 0 smaller file, 1 recommended, 2 better picture.
+    quality: u8,
+    /// Frames per second; none: the sequence's own.
+    fps: Option<f64>,
     job: Option<u64>,
     /// The finished export's job as `jobs.list` gave it.
     finished: Option<Value>,
@@ -39,6 +44,7 @@ pub fn open(app: &mut FilmcraftApp) {
     e.name = if project.is_empty() || project == "Untitled" { tl!("My video").to_string() } else { project };
     if e.short_side == 0 {
         e.short_side = 720;
+        e.quality = 1;
     }
     e.job = None;
     e.finished = None;
@@ -75,6 +81,20 @@ pub fn bitrate_kbps(w: u32, h: u32) -> u32 {
     ((4000.0 * area).round() as u32).clamp(1500, 12_000)
 }
 
+/// The bit rate for quality `q` (0 smaller file, 1 recommended, 2 better picture).
+pub fn scaled_kbps(kbps: u32, q: u8) -> u32 {
+    match q {
+        0 => kbps * 3 / 5,
+        2 => kbps * 8 / 5,
+        _ => kbps,
+    }
+}
+
+/// About how many megabytes a video of `secs` seconds at `kbps` (picture) and 192 kbps (sound) takes.
+pub fn estimated_mb(secs: f64, kbps: u32) -> f64 {
+    secs.max(0.0) * f64::from(kbps + 192) / 8.0 / 1000.0
+}
+
 /// `folder/name.mp4`, or `name (2).mp4`… when that file exists.
 fn free_path(folder: &str, name: &str) -> String {
     let safe = filmcraft_engine::export_tools::file_safe(if name.trim().is_empty() { tl!("My video") } else { name.trim() });
@@ -95,8 +115,8 @@ fn start(app: &mut FilmcraftApp) {
     };
     let (w, h) = output_size(w, h, app.simple_export.short_side);
     let path = free_path(&app.simple_export.folder, &app.simple_export.name);
-    let kbps = bitrate_kbps(w, h);
-    let params = json!({
+    let kbps = scaled_kbps(bitrate_kbps(w, h), app.simple_export.quality);
+    let mut params = json!({
         "path": path,
         "preset": filmcraft_engine::export::presets::FAST_PRESET,
         "width": w,
@@ -104,6 +124,9 @@ fn start(app: &mut FilmcraftApp) {
         "bitrateKbps": kbps,
         "maxBitrateKbps": kbps + kbps / 2,
     });
+    if let Some(fps) = app.simple_export.fps {
+        params["fps"] = json!(fps);
+    }
     match app.session.execute("file.exportMedia", params) {
         Ok(r) => app.simple_export.job = r["job"].as_u64(),
         Err(e) => app.ui.status = e.to_string(),
@@ -186,6 +209,45 @@ fn form(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         }
     });
+    ui.add_space(10.0);
+    ui.label(RichText::new(tl!("Bit rate")).size(12.5).color(t.text_dim));
+    ui.horizontal(|ui| {
+        for (q, label) in [(0u8, tl!("Smaller file")), (1, tl!("Recommended")), (2, tl!("Better picture"))] {
+            let r = ui.radio(app.simple_export.quality == q, RichText::new(label).size(13.0));
+            app.auto.add_response(&format!("simple.export.quality.{q}"), &r, label);
+            if r.clicked() {
+                app.simple_export.quality = q;
+            }
+        }
+    });
+    ui.add_space(10.0);
+    let seq_fps = app.session.active_sequence().map_or(30.0, |q| q.settings.frame_rate.as_f64());
+    ui.label(RichText::new(tl!("Frame rate")).size(12.5).color(t.text_dim));
+    ui.horizontal(|ui| {
+        let own = tlf!("As the video ({fps})", fps = format!("{:.3}", seq_fps).trim_end_matches('0').trim_end_matches('.').to_string());
+        let r = ui.radio(app.simple_export.fps.is_none(), RichText::new(&own).size(13.0));
+        app.auto.add_response("simple.export.fps.sequence", &r, &own);
+        if r.clicked() {
+            app.simple_export.fps = None;
+        }
+        for fps in [24.0, 25.0, 30.0, 60.0] {
+            let text = format!("{fps:.0}");
+            let r = ui.radio(app.simple_export.fps == Some(fps), RichText::new(&text).size(13.0));
+            app.auto.add_response(&format!("simple.export.fps.{text}"), &r, &text);
+            if r.clicked() {
+                app.simple_export.fps = Some(fps);
+            }
+        }
+    });
+    ui.label(RichText::new(tl!("MP4 video (H.264), the format every phone and computer plays")).size(11.5).color(t.text_faint));
+    // what the file will be: its length and about how big it is
+    if let Some((w, h, secs)) = app.session.active_sequence().map(|q| (q.settings.width, q.settings.height, q.duration().seconds())) {
+        let (w, h) = output_size(w, h, app.simple_export.short_side);
+        let mb = estimated_mb(secs, scaled_kbps(bitrate_kbps(w, h), app.simple_export.quality));
+        ui.add_space(8.0);
+        let line = tlf!("Length: {secs} s · Size: about {mb} MB", secs = format!("{secs:.0}"), mb = format!("{:.0}", mb.max(1.0)));
+        ui.label(RichText::new(line).size(12.5).color(t.text_dim));
+    }
     ui.add_space(18.0);
     ui.horizontal(|ui| {
         if button(app, ui, "simple.export.advanced", tl!("Advanced…"), false) {
