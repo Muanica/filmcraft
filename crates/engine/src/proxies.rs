@@ -95,6 +95,12 @@ pub struct PendingJob {
     pub epoch: u64,
 }
 
+/// Whether a preset's video is written with every frame a keyframe: the H.264 proxies, the copies
+/// a scrub reads. ProRes is intra-frame already, and the full-size H.264 transcode is a master.
+pub(crate) fn wants_every_frame_a_keyframe(preset: &Preset) -> bool {
+    preset.proxy && preset.format == Format::H264
+}
+
 /// Transcode `range` (whole media when None) of one media clip to `out` with `preset`, blocking.
 /// `progress.total` is the caller's; this adds one per frame to `progress.done`.
 pub fn transcode(
@@ -159,14 +165,23 @@ fn transcode_with_file(
         t.items.push(ti);
     }
     let format = if has_v { preset.format } else { Format::Wav };
+    let intra = has_v && wants_every_frame_a_keyframe(preset);
     let settings = ExportSettings {
         format,
         path: out.to_string(),
         scale: preset.scale,
         include_audio: has_a,
         quality: 85,
-        bitrate_kbps: ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
-            as u32,
+        // an every-frame-a-keyframe copy carries no help from neighbouring frames: about three times
+        // the bits keep the same picture
+        bitrate_kbps: (((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0)
+            * if intra { 3.0 } else { 1.0 })
+        .max(800.0) as u32,
+        // a video proxy has every frame a keyframe: a scrub or a jump decodes the one frame it
+        // lands on, not everything since the keyframe before it, which on camera and phone files
+        // is a second or two back. The graphics chip's encoders do not write this, so the proxy is
+        // encoded in software, which is quick without motion search.
+        h264_intra_only: intra,
         part_of_batch: true,
         // a proxy needs no byte-identical output: the graphics chip encodes it where it can
         hardware_encoding: filmcraft_export::HardwareEncoding::Auto,
@@ -542,7 +557,8 @@ pub fn weak_computer() -> bool {
 }
 
 /// The proxy preset for a video a weak computer cannot preview smoothly, `None` for the others:
-/// 1080p and larger, more than 30 frames a second, or HEVC / VP9 / AV1 (heavier to decode). Half
+/// 720p and larger (a long-GOP file there is slow to jump around in too), more than 30 frames a
+/// second, or HEVC / VP9 / AV1 (heavier to decode). Half
 /// size, a quarter from 4K, so the proxy is about 960×540.
 pub fn heavy_video_preset(m: &MediaClip) -> Option<&'static str> {
     let v = m.info.video.as_ref()?;
@@ -555,7 +571,7 @@ pub fn heavy_video_preset(m: &MediaClip) -> Option<&'static str> {
     let hard_codec = ["hevc", "h.265", "vp9", "av1"].iter().any(|c| codec.contains(c));
     if pixels >= 3_500_000 {
         Some("h264_quarter")
-    } else if pixels >= 1_800_000 || fps > 31.0 || (hard_codec && pixels > 640 * 480) {
+    } else if pixels >= 900_000 || fps > 31.0 || (hard_codec && pixels > 640 * 480) {
         Some("h264_half")
     } else {
         None

@@ -521,3 +521,44 @@ fn automatic_proxies_make_light_copies_of_heavy_videos_only() {
     let m = s.project.item(item).unwrap().as_media().unwrap();
     assert!(m.proxy.is_some(), "the copy is attached to the heavy video");
 }
+
+/// The H.264 proxies have every frame a keyframe (a scrub decodes one frame, not a GOP); ProRes
+/// proxies and the full-size H.264 master do not ask for it.
+#[test]
+fn h264_proxies_are_every_frame_a_keyframe() {
+    use crate::proxies::{preset, wants_every_frame_a_keyframe};
+    for id in ["h264_quarter", "h264_half"] {
+        assert!(wants_every_frame_a_keyframe(preset(id).unwrap()), "{id}");
+    }
+    for id in ["prores_proxy_quarter", "prores_proxy_half", "prores_lt_half", "h264", "prores_lt", "prores_hq"] {
+        assert!(!wants_every_frame_a_keyframe(preset(id).unwrap()), "{id}");
+    }
+}
+
+/// 720p files get a light copy too: the long-GOP jump costs as much there as on a 1080p one.
+#[test]
+fn a_720p_video_is_worth_an_automatic_proxy() {
+    use filmcraft_media::DemoScene;
+    let root = tmp_dir("proxy-720");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::OceanSunset, 1280, 720, 6);
+    let (s, items, _) = session_with(&[&a]);
+    let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+    assert_eq!(crate::proxies::heavy_video_preset(m), Some("h264_half"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An H.264 proxy is written, attached and used like the ProRes ones.
+#[test]
+fn an_h264_proxy_is_created_and_attached() {
+    let root = tmp_dir("proxy-h264");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::OceanSunset, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let r = s.execute("media.createProxies", json!({"items": [items[0].0], "preset": "h264_half", "wait": true})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap().to_string();
+    assert!(std::path::Path::new(&out).is_file(), "{out}");
+    let m = s.project.item(items[0]).unwrap().as_media().unwrap().clone();
+    assert_eq!(m.proxy, Some(filmcraft_project::MediaRef::File { path: out }));
+    let _ = std::fs::remove_dir_all(&root);
+}
