@@ -39,6 +39,7 @@ enum Tab {
     Video,
     Audio,
     Speed,
+    Animation,
 }
 
 fn tab_id() -> egui::Id {
@@ -75,6 +76,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips:
     }
     if text.is_none() {
         tabs.push((Tab::Speed, "speed", tl!("Speed")));
+    }
+    if video.is_some() {
+        tabs.push((Tab::Animation, "animation", tl!("Animation")));
     }
     let mut tab = ui.ctx().data(|d| d.get_temp::<Tab>(tab_id())).unwrap_or_default();
     if !tabs.iter().any(|x| x.0 == tab) {
@@ -124,6 +128,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips:
             Tab::Audio => {
                 if let Some((clip, it, _)) = &audio {
                     audio_tab(app, ui, *clip, it, &mut actions);
+                }
+            }
+            Tab::Animation => {
+                if let Some((clip, it, _)) = &video {
+                    animation_tab(app, ui, *clip, it, &mut actions);
                 }
             }
             Tab::Speed => {
@@ -1249,4 +1258,207 @@ fn colour_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, b: Rect, c: Color32,
         }
     });
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Animation
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimKind {
+    In,
+    Out,
+    Loop,
+}
+
+impl AnimKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::In => "in",
+            Self::Out => "out",
+            Self::Loop => "loop",
+        }
+    }
+}
+
+/// The Animation tab: In, Out or Loop, a grid of the ready-made animations of that kind (and
+/// None), and how long one play lasts. A choice is `effects.animate`; changing the length plays
+/// the last choice again with it.
+fn animation_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, actions: &mut Actions) {
+    let t = app.tokens;
+    let kind_id = egui::Id::unique("simple-props-anim-kind");
+    let mut kind = ui.ctx().data(|d| d.get_temp::<AnimKind>(kind_id)).unwrap_or(AnimKind::In);
+    // ---- In | Out | Loop, a segmented control
+    ui.add_space(4.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let bar = Rect::from_min_max(pos2(r.min.x + PAD, r.min.y + 4.0), pos2(r.max.x - PAD, r.max.y - 4.0));
+    ui.painter().rect_filled(bar, 6.0, t.field_bg);
+    let kinds = [(AnimKind::In, tl!("In")), (AnimKind::Out, tl!("Out")), (AnimKind::Loop, tl!("Loop"))];
+    let w = bar.width() / kinds.len() as f32;
+    for (i, (k, name)) in kinds.into_iter().enumerate() {
+        let b = Rect::from_min_size(pos2(bar.min.x + i as f32 * w, bar.min.y), vec2(w, bar.height())).shrink(2.0);
+        let resp = ui.interact(b, egui::Id::unique(("props-anim-kind", k.key())), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, kind == k, name));
+        app.auto.add_response(&format!("props.animation.{}", k.key()), &resp, name);
+        if kind == k {
+            ui.painter().rect_filled(b, 5.0, t.hover);
+        }
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, name, Tokens::ui(13.0), if kind == k { t.text } else { t.text_dim });
+        crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+        if resp.clicked() {
+            kind = k;
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(kind_id, kind));
+    // the last choice for this clip and kind, and the length of one play
+    let chosen_id = egui::Id::unique(("simple-props-anim-chosen", clip.0, kind.key()));
+    let len_id = egui::Id::unique(("simple-props-anim-len", kind.key()));
+    let chosen: Option<String> = ui.ctx().data(|d| d.get_temp(chosen_id));
+    let default_len = if kind == AnimKind::Loop { 1.0 } else { 0.5 };
+    let len: f64 = ui.ctx().data(|d| d.get_temp(len_id)).unwrap_or(default_len);
+    // ---- the grid
+    let presets: Vec<(&str, &str)> = filmcraft_engine::animations::PRESETS
+        .iter()
+        .filter(|(_, _, k)| {
+            *k == match kind {
+                AnimKind::In => filmcraft_engine::animations::Kind::In,
+                AnimKind::Out => filmcraft_engine::animations::Kind::Out,
+                AnimKind::Loop => filmcraft_engine::animations::Kind::Loop,
+            }
+        })
+        .map(|(id, name, _)| (*id, *name))
+        .collect();
+    let tiles: Vec<(&str, &str)> = std::iter::once(("none", "None")).chain(presets).collect();
+    let tile = 64.0;
+    let cols = ((ui.available_width() - 2.0 * PAD) / (tile + 10.0)).floor().max(1.0) as usize;
+    let rows = tiles.len().div_ceil(cols);
+    ui.add_space(6.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (tile + 30.0)), Sense::hover());
+    let mut pick: Option<&str> = None;
+    for (i, (id, name)) in tiles.iter().enumerate() {
+        let b = Rect::from_min_size(pos2(r.min.x + PAD + (i % cols) as f32 * (tile + 10.0), r.min.y + (i / cols) as f32 * (tile + 30.0)), vec2(tile, tile));
+        let name = crate::i18n::t(name);
+        let on = chosen.as_deref() == Some(*id) || (chosen.is_none() && *id == "none");
+        let resp = ui.interact(b, egui::Id::unique(("props-anim", kind.key(), *id)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+        app.auto.add_response(&format!("props.animation.{}.{id}", kind.key()), &resp, name);
+        ui.painter().rect_filled(b, 8.0, if resp.hovered() { t.hover } else { t.field_bg });
+        if on {
+            ui.painter().rect_stroke(b, 8.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        }
+        paint_animation(ui.painter(), b.shrink(14.0), id, t.text_dim, t.text);
+        let label = ui.painter().layout(name.to_string(), Tokens::ui(11.5), if on { t.text } else { t.text_dim }, tile + 8.0);
+        ui.painter().galley(pos2(b.center().x - label.size().x / 2.0, b.max.y + 4.0), label, t.text);
+        crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+        if resp.on_hover_text(name).clicked() {
+            pick = Some(id);
+        }
+    }
+    // ---- how long one play lasts
+    label_line(ui, tl!("Duration"), &t);
+    let most = (it.duration.seconds()).clamp(0.2, 10.0);
+    let new_len = slider_row(app, ui, "animationDuration", tl!("Duration"), len, (0.1, most), (0.1, most), 1, "s", 0.05, None, actions);
+    if let Some(v) = new_len {
+        ui.ctx().data_mut(|d| d.insert_temp(len_id, v));
+    }
+    let run = pick.map(str::to_string).or_else(|| new_len.and(chosen.clone()));
+    if let Some(id) = run {
+        let seconds = new_len.unwrap_or(len);
+        actions.push(("effects.animate".into(), json!({"clip": clip.0, "kind": kind.key(), "preset": id, "seconds": seconds})));
+        ui.ctx().data_mut(|d| {
+            if id == "none" {
+                d.remove::<String>(chosen_id);
+            } else {
+                d.insert_temp(chosen_id, id);
+            }
+        });
+    }
+}
+
+/// A tile's drawing for animation `id` in `r`: a frame for the picture (dim where it starts,
+/// bright where it ends) and a mark for how it moves.
+fn paint_animation(p: &egui::Painter, r: Rect, id: &str, dim: Color32, fg: Color32) {
+    let c = r.center();
+    let line = |a: Pos2, b: Pos2| {
+        p.line_segment([a, b], Stroke::new(1.6, fg));
+    };
+    let frame = |rect: Rect, col: Color32| {
+        p.rect_stroke(rect, 3.0, Stroke::new(1.6, col), StrokeKind::Middle);
+    };
+    let full = Rect::from_center_size(c, vec2(r.width() * 0.7, r.height() * 0.55));
+    let arrow = |from: Pos2, to: Pos2| {
+        line(from, to);
+        let d = (to - from).normalized();
+        let n = vec2(-d.y, d.x);
+        line(to, to - d * 5.0 + n * 4.0);
+        line(to, to - d * 5.0 - n * 4.0);
+    };
+    match id {
+        "none" => {
+            p.circle_stroke(c, r.width() * 0.36, Stroke::new(1.8, fg));
+            line(c + vec2(-r.width() * 0.25, r.width() * 0.25), c + vec2(r.width() * 0.25, -r.width() * 0.25));
+        }
+        "fade" | "blink" => {
+            p.rect_filled(full, 3.0, fg.gamma_multiply(0.25));
+            p.rect_filled(Rect::from_min_max(full.min, pos2(full.center().x, full.max.y)), 3.0, fg.gamma_multiply(0.6));
+            frame(full, fg);
+        }
+        "zoomIn" | "pulse" | "pop" => {
+            frame(full.shrink2(full.size() * 0.3), dim);
+            frame(full, fg);
+            if id == "pop" {
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                    let d = vec2(a.cos(), a.sin());
+                    line(c + d * (full.width() * 0.62), c + d * (full.width() * 0.72));
+                }
+            }
+        }
+        "zoomOut" => {
+            frame(full.expand2(full.size() * 0.2), dim);
+            frame(full.shrink2(full.size() * 0.15), fg);
+        }
+        "slideLeft" | "slideRight" | "slideUp" | "slideDown" => {
+            let small = Rect::from_center_size(c, full.size() * 0.6);
+            frame(small, fg);
+            let d = match id {
+                "slideLeft" => vec2(-1.0, 0.0),
+                "slideRight" => vec2(1.0, 0.0),
+                "slideUp" => vec2(0.0, 1.0),
+                _ => vec2(0.0, -1.0),
+            };
+            // where it comes from, and the way it goes
+            let reach = r.width() * 0.48;
+            arrow(c + d * reach, c + d * (reach * 0.55));
+        }
+        "spin" | "swing" => {
+            let small = Rect::from_center_size(c, full.size() * 0.55);
+            frame(small, fg);
+            let rad = r.width() * 0.42;
+            let (a0, a1) = if id == "spin" { (-2.6f32, 0.6f32) } else { (-2.3f32, -0.8f32) };
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|k| {
+                    let a = a0 + (a1 - a0) * k as f32 / 16.0;
+                    c + vec2(a.cos(), a.sin()) * rad
+                })
+                .collect();
+            p.add(egui::Shape::line(pts.clone(), Stroke::new(1.6, fg)));
+            if let (Some(a), Some(b)) = (pts.get(pts.len() - 2), pts.last()) {
+                arrow(*a, *b);
+            }
+        }
+        "float" => {
+            let small = Rect::from_center_size(c - vec2(0.0, 4.0), full.size() * 0.6);
+            frame(small, fg);
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let x = r.min.x + r.width() * k as f32 / 20.0;
+                    pos2(x, r.max.y - 4.0 + (k as f32 * 0.9).sin() * 3.0)
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(1.4, dim)));
+        }
+        _ => {
+            frame(full, fg);
+        }
+    }
 }

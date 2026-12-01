@@ -1580,3 +1580,31 @@ fn a_move_puts_sound_aside_instead_of_cutting_a_voice_over() {
     assert_eq!(sound.start, before.1, "the sound moved with its picture, on another track");
     in_sync_without_overlaps(&s);
 }
+
+/// A ready-made entrance fades the clip in over its first half second, an exit fades it out at the
+/// end, and choosing none takes the entrance away again, leaving the exit.
+#[test]
+fn ready_made_animations_write_and_replace_keyframes() {
+    let mut s = demo();
+    let it = v1(&s)[1].clone();
+    let at = |s: &Session, t: Tick| {
+        let c = clip(s, it.id.0);
+        c.effect("opacity").unwrap().param("opacity").unwrap().value_at(c.source_time_at(t)).as_f64().unwrap()
+    };
+    let half = Tick(TICKS_PER_SECOND / 2);
+    s.execute("effects.animate", json!({"clip": it.id.0, "kind": "in", "preset": "fade", "seconds": 0.5})).unwrap();
+    assert!(at(&s, it.start) < 5.0 && at(&s, it.start + half + Tick(TICKS_PER_SECOND / 10)) > 95.0, "fades in");
+    s.execute("effects.animate", json!({"clip": it.id.0, "kind": "out", "preset": "fade", "seconds": 0.5})).unwrap();
+    assert!(at(&s, it.end() - Tick(1)) < 5.0 && at(&s, it.end() - half - Tick(TICKS_PER_SECOND / 10)) > 95.0, "fades out");
+    s.execute("effects.animate", json!({"clip": it.id.0, "kind": "in", "preset": "none", "seconds": 0.5})).unwrap();
+    assert!(at(&s, it.start) > 95.0, "the entrance is gone");
+    assert!(at(&s, it.end() - Tick(1)) < 5.0, "the exit stays");
+    // a loop changes the scale across the clip and leaves it where it was at the clip's start
+    s.execute("effects.animate", json!({"clip": it.id.0, "kind": "loop", "preset": "pulse", "seconds": 1.0})).unwrap();
+    let c = clip(&s, it.id.0);
+    let scale = c.effect("motion").unwrap().param("scale").unwrap();
+    assert!(scale.keyframes.len() > 3, "repeats");
+    assert!(scale.value_at(c.source_time_at(it.start + half)).as_f64().unwrap() > scale.value_at(c.source_time_at(it.start)).as_f64().unwrap());
+    assert!(s.execute("effects.animate", json!({"clip": it.id.0, "kind": "in", "preset": "pulse"})).is_err(), "pulse is not an entrance");
+    s.active_sequence().unwrap().check().unwrap();
+}

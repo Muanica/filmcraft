@@ -1,0 +1,228 @@
+//! Ready-made animations (`effects.animate`): an entrance at the start of a clip, an exit at its
+//! end, or a movement that repeats across it, written as ordinary keyframes on the clip's
+//! position, scale, rotation and opacity (a text clip's text layer's own ones). Applying one first
+//! removes the keyframes those parameters have in the time it covers, so choosing another one, or
+//! none, replaces it; keyframes elsewhere stay. One undo step.
+
+use filmcraft_geom::Vec2;
+use filmcraft_project::{EffectInstance, ParamValue, TrackItem};
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use serde_json::{Value, json};
+
+use crate::commands::{CommandSpec, NamedKeys, bad, clip_p, f64_p, has_seq, str_p};
+use crate::{EngineError, Result, Session};
+
+/// When an animation plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// From the clip's start, for its length.
+    In,
+    /// Up to the clip's end, for its length.
+    Out,
+    /// Over and over, each time for its length, across the whole clip.
+    Loop,
+}
+
+impl Kind {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "in" => Some(Self::In),
+            "out" => Some(Self::Out),
+            "loop" => Some(Self::Loop),
+            _ => None,
+        }
+    }
+}
+
+/// The ready-made animations: (id, English name, kind). The same id may be an entrance and an
+/// exit (an exit plays the entrance backwards).
+pub const PRESETS: &[(&str, &str, Kind)] = &[
+    ("fade", "Fade", Kind::In),
+    ("zoomIn", "Grow", Kind::In),
+    ("zoomOut", "Shrink", Kind::In),
+    ("slideLeft", "From the left", Kind::In),
+    ("slideRight", "From the right", Kind::In),
+    ("slideUp", "From below", Kind::In),
+    ("slideDown", "From above", Kind::In),
+    ("spin", "Spin", Kind::In),
+    ("pop", "Pop", Kind::In),
+    ("fade", "Fade", Kind::Out),
+    ("zoomIn", "Grow", Kind::Out),
+    ("zoomOut", "Shrink", Kind::Out),
+    ("slideLeft", "To the left", Kind::Out),
+    ("slideRight", "To the right", Kind::Out),
+    ("slideUp", "Down", Kind::Out),
+    ("slideDown", "Up", Kind::Out),
+    ("spin", "Spin", Kind::Out),
+    ("pop", "Pop", Kind::Out),
+    ("pulse", "Pulse", Kind::Loop),
+    ("swing", "Swing", Kind::Loop),
+    ("float", "Drift", Kind::Loop),
+    ("blink", "Blink", Kind::Loop),
+];
+
+/// The four animated parameters' base values, where the animation comes to rest.
+#[derive(Clone, Copy)]
+struct Base {
+    position: Vec2,
+    scale: f64,
+    rotation: f64,
+    opacity: f64,
+}
+
+/// One parameter's keyframes: (fraction of one play, 0 to 1, value).
+type Track = (&'static str, Vec<(f64, ParamValue)>);
+
+/// The keyframes of preset `id` for one play of an entrance (or of one round of a loop).
+/// `frame`: the frame's size, for the slides.
+fn keys(id: &str, b: Base, frame: (f64, f64)) -> Option<Vec<Track>> {
+    let f = ParamValue::Float;
+    let p = |v: Vec2| ParamValue::Vec2(v);
+    let fade = ("opacity", vec![(0.0, f(0.0)), (1.0, f(b.opacity))]);
+    let slide = |dx: f64, dy: f64| vec![("position", vec![(0.0, p(Vec2::new(b.position.x + dx, b.position.y + dy))), (1.0, p(b.position))])];
+    Some(match id {
+        "fade" => vec![fade],
+        "zoomIn" => vec![("scale", vec![(0.0, f(b.scale * 0.6)), (1.0, f(b.scale))]), fade],
+        "zoomOut" => vec![("scale", vec![(0.0, f(b.scale * 1.4)), (1.0, f(b.scale))]), fade],
+        "slideLeft" => slide(-frame.0, 0.0),
+        "slideRight" => slide(frame.0, 0.0),
+        "slideUp" => slide(0.0, frame.1),
+        "slideDown" => slide(0.0, -frame.1),
+        "spin" => vec![("rotation", vec![(0.0, f(b.rotation - 180.0)), (1.0, f(b.rotation))]), ("scale", vec![(0.0, f(0.0)), (1.0, f(b.scale))])],
+        "pop" => vec![("scale", vec![(0.0, f(0.0)), (0.7, f(b.scale * 1.12)), (1.0, f(b.scale))])],
+        "pulse" => vec![("scale", vec![(0.0, f(b.scale)), (0.5, f(b.scale * 1.08)), (1.0, f(b.scale))])],
+        "swing" => vec![("rotation", vec![(0.0, f(b.rotation)), (0.25, f(b.rotation + 6.0)), (0.75, f(b.rotation - 6.0)), (1.0, f(b.rotation))])],
+        "float" => vec![("position", vec![(0.0, p(b.position)), (0.5, p(Vec2::new(b.position.x, b.position.y - frame.1 * 0.02))), (1.0, p(b.position))])],
+        "blink" => vec![("opacity", vec![(0.0, f(b.opacity)), (0.5, f(b.opacity * 0.3)), (1.0, f(b.opacity))])],
+        _ => return None,
+    })
+}
+
+/// Where each animated parameter lives on `it`: a text clip's first text layer holds all four;
+/// any other clip has position, scale and rotation on Motion and opacity on Opacity.
+fn homes(it: &TrackItem) -> Option<[(usize, &'static str); 4]> {
+    if let Some(t) = it.effects.iter().position(|e| e.effect == filmcraft_project::graphic::TEXT_LAYER) {
+        return Some([(t, "position"), (t, "scale"), (t, "rotation"), (t, "opacity")]);
+    }
+    let m = it.effects.iter().position(|e| e.effect == "motion")?;
+    let o = it.effects.iter().position(|e| e.effect == "opacity")?;
+    Some([(m, "position"), (m, "scale"), (m, "rotation"), (o, "opacity")])
+}
+
+fn float_at(e: &EffectInstance, p: &str, t: Tick, default: f64) -> f64 {
+    e.param(p).and_then(|x| x.value_at(t).as_f64()).unwrap_or(default)
+}
+
+fn animate(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "effects.animate";
+    let kind = str_p(p, "kind").and_then(Kind::parse).ok_or_else(|| bad(CMD, "`kind` must be in, out or loop"))?;
+    let preset = str_p(p, "preset").ok_or_else(|| bad(CMD, "need `preset` (or \"none\")"))?.to_string();
+    if preset != "none" && !PRESETS.iter().any(|x| x.0 == preset && x.2 == kind) {
+        return Err(bad(CMD, format!("no {kind:?} animation `{preset}`; see `effects.animations`")));
+    }
+    let secs = f64_p(p, "seconds").unwrap_or(0.5);
+    if !(secs.is_finite() && secs > 0.0) {
+        return Err(bad(CMD, "`seconds` must be more than 0"));
+    }
+    let clip = clip_p(p, "clip").or_else(|| s.state.selection.first().copied()).ok_or_else(|| bad(CMD, "select a clip, or name `clip`"))?;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let frame = (f64::from(q.settings.width), f64::from(q.settings.height));
+    let (_, it) = q.find_item(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+    let homes = homes(it).ok_or_else(|| bad(CMD, "this clip has no picture to animate"))?;
+    let len = Tick((secs * TICKS_PER_SECOND as f64).round() as i64).min(it.duration).max(Tick(1));
+    // the sequence time each play covers
+    let plays: Vec<(Tick, Tick)> = match kind {
+        Kind::In => vec![(it.start, it.start + len)],
+        Kind::Out => vec![(it.end() - len, it.end())],
+        Kind::Loop => {
+            let n = (it.duration.0 / len.0.max(1)).clamp(1, 200);
+            (0..n).map(|k| (it.start + Tick(len.0 * k), it.start + Tick(len.0 * (k + 1)))).collect()
+        }
+    };
+    let span = (plays.first().map_or(it.start, |x| x.0), plays.last().map_or(it.end(), |x| x.1));
+    let media = |t: Tick, it: &TrackItem| it.source_time_at(t.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+    // rest values, read where the animation comes to rest, before anything changes
+    let rest_at = media(if kind == Kind::Out { span.0 } else { span.1 }, it);
+    let e_pos = &it.effects[homes[0].0];
+    let pos = e_pos.param("position").map_or(Vec2::new(f64::NAN, f64::NAN), |x| x.vec2_at(rest_at));
+    let base = Base {
+        position: Vec2::new(if pos.x.is_nan() { frame.0 / 2.0 } else { pos.x }, if pos.y.is_nan() { frame.1 / 2.0 } else { pos.y }),
+        scale: float_at(&it.effects[homes[1].0], "scale", rest_at, 100.0),
+        rotation: float_at(&it.effects[homes[2].0], "rotation", rest_at, 0.0),
+        opacity: float_at(&it.effects[homes[3].0], "opacity", rest_at, 100.0),
+    };
+    let tracks = if preset == "none" { Vec::new() } else { keys(&preset, base, frame).ok_or_else(|| bad(CMD, "unknown animation"))? };
+    let label = if preset == "none" { "Remove Animation" } else { "Animate" };
+    let mut written = 0usize;
+    s.edit_sequence(label, |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let probe = it.clone();
+        let (m0, m1) = (media(span.0, &probe).min(media(span.1, &probe)), media(span.0, &probe).max(media(span.1, &probe)));
+        // the four parameters lose their keyframes in the time the animation covers
+        for (idx, name) in homes {
+            if let Some(prm) = it.effects.get_mut(idx).and_then(|e| e.params.get_mut(name)) {
+                let rest = prm.value_at(rest_at);
+                prm.keyframes.retain(|k| k.time < m0 || k.time > m1);
+                if prm.keyframes.is_empty() {
+                    prm.value = rest;
+                }
+            }
+        }
+        for (name, frames) in &tracks {
+            let Some(&(idx, _)) = homes.iter().find(|h| h.1 == *name) else { continue };
+            let Some(e) = it.effects.get_mut(idx) else { continue };
+            if !e.params.contains_key(*name) {
+                let d = filmcraft_project::find_effect(&e.effect).and_then(|d| d.param(name)).map(|d| d.default.clone());
+                if let Some(d) = d {
+                    e.params.insert((*name).to_string(), filmcraft_project::Param::new(d));
+                }
+            }
+            let Some(prm) = e.params.get_mut(*name) else { continue };
+            for &(a, b) in &plays {
+                for (frac, v) in frames {
+                    // an exit plays the entrance backwards
+                    let f = if kind == Kind::Out { 1.0 - frac } else { *frac };
+                    let t = a + Tick(((b - a).0 as f64 * f).round() as i64);
+                    prm.put_keyframe(media(t.min(b - Tick(1)).max(a), &probe), v.clone());
+                    written += 1;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"clip": clip.0, "keyframes": written}))
+}
+
+pub fn commands() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec {
+            id: "effects.animate",
+            label: "Animate",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"clip":id? (default: the first selected),"kind":"in|out|loop","preset":str|"none" (see effects.animations),"seconds":f64=0.5 (one play; a loop repeats across the clip)} (keyframes on position, scale, rotation and opacity; replaces the keyframes those have in that time)"#,
+            enabled: has_seq,
+            run: animate,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "effects.animations",
+            label: "Ready-made Animations",
+            menu: &[],
+            shortcut: None,
+            params: "{}",
+            enabled: crate::commands::always,
+            run: |_, _| {
+                let kind = |k: Kind| match k {
+                    Kind::In => "in",
+                    Kind::Out => "out",
+                    Kind::Loop => "loop",
+                };
+                Ok(json!({"animations": PRESETS.iter().map(|(id, name, k)| json!({"id": id, "name": name, "kind": kind(*k)})).collect::<Vec<_>>()}))
+            },
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+    ]
+}
