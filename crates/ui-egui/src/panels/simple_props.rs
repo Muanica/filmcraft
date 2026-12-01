@@ -424,6 +424,28 @@ fn audio_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &Track
             }
             set(actions, clip, "volume", "level", json!(nv));
         }
+        // fades at the start and at the end: their lengths, read from the Volume keyframes
+        let most = (it.duration.seconds() / 2.0).clamp(0.1, 10.0);
+        for (key, name, head) in [("fadeIn", tl!("Fade-in"), true), ("fadeOut", tl!("Fade-out"), false)] {
+            // while the slider is held the length only shows; it is written once, on release
+            let pending_id = egui::Id::unique(("simple-props-fade", clip.0, key));
+            let pending: Option<f64> = ui.ctx().data(|d| d.get_temp(pending_id));
+            let now = pending.unwrap_or_else(|| filmcraft_engine::animations::fade_length(it, head).seconds());
+            label_line(ui, name, &t);
+            let changed = slider_row(app, ui, key, name, now, (0.0, most), (0.0, most), 1, "s", 0.05, None, actions);
+            let down = ui.input(|i| i.pointer.any_down());
+            let value = changed.or(pending.filter(|_| !down));
+            match value {
+                Some(v) if down => ui.ctx().data_mut(|d| {
+                    d.insert_temp(pending_id, v);
+                }),
+                Some(v) => {
+                    ui.ctx().data_mut(|d| d.remove::<f64>(pending_id));
+                    actions.push(("audio.fade".into(), json!({"clip": clip.0, if head { "in" } else { "out" }: (v * 10.0).round() / 10.0})));
+                }
+                None => {}
+            }
+        }
     }
 }
 

@@ -193,8 +193,121 @@ fn animate(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "keyframes": written}))
 }
 
+/// The quietest level a fade starts or ends at, in dB.
+const SILENT_DB: f64 = -96.0;
+
+/// How long the fade at the start (`head`) or the end of `it`'s sound is, read from its Volume
+/// keyframes: a silent keyframe at that end and the next one inward. Zero when there is none.
+pub fn fade_length(it: &TrackItem, head: bool) -> Tick {
+    let Some(prm) = it.effect("volume").and_then(|e| e.param("level")) else { return Tick::ZERO };
+    let (first, last) = (it.source_time_at(it.start), it.source_time_at((it.end() - Tick(1)).max(it.start)));
+    let mut keys: Vec<(Tick, f64)> = prm.keyframes.iter().filter_map(|k| k.value.as_f64().map(|v| (k.time, v))).collect();
+    keys.sort_by_key(|k| k.0);
+    if !head {
+        keys.reverse();
+    }
+    let edge = if head { first } else { last };
+    match (keys.first(), keys.get(1)) {
+        (Some(a), Some(b)) if a.1 <= SILENT_DB + 0.5 && (a.0 - edge).0.abs() <= TICKS_PER_SECOND / 50 => {
+            Tick(((b.0 - a.0).0.abs() as f64 / it.speed.abs().max(1e-6)).round() as i64)
+        }
+        _ => Tick::ZERO,
+    }
+}
+
+fn audio_fade(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "audio.fade";
+    let clip = clip_p(p, "clip").or_else(|| s.state.selection.first().copied()).ok_or_else(|| bad(CMD, "select a clip, or name `clip`"))?;
+    let want = |k: &str| -> Result<Option<Tick>> {
+        match f64_p(p, k) {
+            None => Ok(None),
+            Some(v) if v.is_finite() && v >= 0.0 => Ok(Some(Tick((v * TICKS_PER_SECOND as f64).round() as i64))),
+            Some(_) => Err(bad(CMD, format!("`{k}` must be 0 or more seconds"))),
+        }
+    };
+    let (fin, fout) = (want("in")?, want("out")?);
+    if fin.is_none() && fout.is_none() {
+        return Err(bad(CMD, "give `in`, `out` or both (seconds; 0 removes that fade)"));
+    }
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = q.find_item(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+    if !q.audio_tracks.iter().any(|t| t.item(clip).is_some()) {
+        return Err(bad(CMD, "a fade is for a sound clip"));
+    }
+    let probe = it.clone();
+    let olds = (fade_length(&probe, true), fade_length(&probe, false));
+    let has_volume = probe.effect("volume").is_some();
+    s.edit_group("Fade", |s| {
+        if !has_volume {
+            s.execute("effects.apply", json!({"clips": [clip.0], "effect": "volume"}))?;
+        }
+        fade_edit(s, clip, &probe, (fin, fout), olds)
+    })?;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let it = q.find_item(clip).map(|(_, it)| it.clone()).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+    Ok(json!({"clip": clip.0, "in": fade_length(&it, true).seconds(), "out": fade_length(&it, false).seconds()}))
+}
+
+/// The keyframe edit of [`audio_fade`]: `want` the new fades (None: leave that side), `olds` the
+/// fades there now.
+fn fade_edit(
+    s: &mut Session,
+    clip: filmcraft_project::ClipId,
+    probe: &TrackItem,
+    (fin, fout): (Option<Tick>, Option<Tick>),
+    olds: (Tick, Tick),
+) -> Result<Value> {
+    let media = |t: Tick| probe.source_time_at(t.clamp(probe.start, (probe.end() - Tick(1)).max(probe.start)));
+    s.edit_sequence("Fade", |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let Some(e) = it.effects.iter_mut().find(|e| e.effect == "volume") else { return Ok(()) };
+        if !e.params.contains_key("level") {
+            e.params.insert("level".into(), filmcraft_project::Param::new(ParamValue::Float(0.0)));
+        }
+        let Some(prm) = e.params.get_mut("level") else { return Ok(()) };
+        for (head, new, old) in [(true, fin, olds.0), (false, fout, olds.1)] {
+            let Some(new) = new else { continue };
+            let new = new.min(probe.duration);
+            let (edge, inner_old, inner_new) = if head {
+                (probe.start, probe.start + old, probe.start + new)
+            } else {
+                (probe.end() - Tick(1), probe.end() - Tick(1) - old, probe.end() - Tick(1) - new)
+            };
+            // the old fade goes: its silent keyframe and the one it rose to
+            let (m_edge, m_old) = (media(edge), media(inner_old));
+            let (lo, hi) = (m_edge.min(m_old), m_edge.max(m_old));
+            // the level the sound has inside the fades, read at the inner end of the longer one
+            let inner = if head { inner_new.max(inner_old) } else { inner_new.min(inner_old) };
+            let level = prm.value_at(media(inner));
+            if old > Tick::ZERO {
+                prm.keyframes.retain(|k| k.time < lo || k.time > hi);
+            }
+            if new > Tick::ZERO {
+                let rest = if old > Tick::ZERO { prm.value_at(media(inner_new)) } else { level };
+                prm.put_keyframe(media(edge), ParamValue::Float(SILENT_DB));
+                prm.put_keyframe(media(inner_new), rest);
+            } else if prm.keyframes.is_empty() {
+                prm.value = level;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
+        CommandSpec {
+            id: "audio.fade",
+            label: "Fade",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"clip":id? (default: the first selected),"in":seconds?,"out":seconds? (0 removes that fade)} (Volume keyframes: silent at the clip's start or end, its level after `in` / before `out`; replaces the fade already there)"#,
+            enabled: has_seq,
+            run: audio_fade,
+            journal: true,
+            named: NamedKeys::NONE,
+        },
         CommandSpec {
             id: "effects.animate",
             label: "Animate",

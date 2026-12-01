@@ -1608,3 +1608,28 @@ fn ready_made_animations_write_and_replace_keyframes() {
     assert!(s.execute("effects.animate", json!({"clip": it.id.0, "kind": "in", "preset": "pulse"})).is_err(), "pulse is not an entrance");
     s.active_sequence().unwrap().check().unwrap();
 }
+
+/// A sound's fades are silent at its ends and at its level after (before) them; a new length
+/// replaces the old one, and 0 takes the fade away.
+#[test]
+fn audio_fades_come_and_go() {
+    let mut s = demo();
+    let music = s.active_sequence().unwrap().audio_tracks[1].items[0].clone();
+    let level = |s: &Session, t: Tick| {
+        let c = clip(s, music.id.0);
+        c.effect("volume").map_or(0.0, |e| e.param("level").unwrap().value_at(c.source_time_at(t)).as_f64().unwrap())
+    };
+    let sec = Tick(TICKS_PER_SECOND);
+    let base = level(&s, music.start + Tick(music.duration.0 / 2));
+    let r = s.execute("audio.fade", json!({"clip": music.id.0, "in": 1.0, "out": 2.0})).unwrap();
+    assert!((r["in"].as_f64().unwrap() - 1.0).abs() < 0.05 && (r["out"].as_f64().unwrap() - 2.0).abs() < 0.05);
+    assert!(level(&s, music.start) < -90.0 && (level(&s, music.start + sec + sec) - base).abs() < 0.5, "fades in to its level");
+    assert!(level(&s, music.end() - Tick(1)) < -90.0, "fades out");
+    let r = s.execute("audio.fade", json!({"clip": music.id.0, "in": 0.5})).unwrap();
+    assert!((r["in"].as_f64().unwrap() - 0.5).abs() < 0.05, "the new length replaces the old");
+    let r = s.execute("audio.fade", json!({"clip": music.id.0, "in": 0.0, "out": 0.0})).unwrap();
+    assert!(r["in"].as_f64().unwrap() == 0.0 && r["out"].as_f64().unwrap() == 0.0);
+    assert!((level(&s, music.start) - base).abs() < 0.5 && (level(&s, music.end() - Tick(1)) - base).abs() < 0.5, "no fade left");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(level(&s, music.end() - Tick(1)) < -90.0, "one undo step");
+}
