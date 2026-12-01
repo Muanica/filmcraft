@@ -137,6 +137,7 @@ fn main() {
         None => ffmpeg_fixture(secs).or_else(|| generated_fixture(secs)).expect("could not write the source fixture (or pass --source)"),
     };
     let keep = arg(&args, "--keep").map(PathBuf::from);
+    let fast = args.iter().any(|a| a == "--fast");
     // A fresh private folder, never a predictable name another user could have prepared.
     let mut b = tempfile::Builder::new();
     b.prefix("filmcraft-bench-export-");
@@ -153,7 +154,7 @@ fn main() {
         let t0 = Instant::now();
         let r = s.execute(
             "file.exportMedia",
-            json!({"path": out.to_string_lossy(), "format": format, "hardwareEncoding": "off", "gpuRendering": "off", "wait": true}),
+            json!({"path": out.to_string_lossy(), "format": format, "hardwareEncoding": "off", "gpuRendering": "off", "h264Fast": fast, "wait": true}),
         );
         let dt = t0.elapsed().as_secs_f64();
         if let Err(e) = r {

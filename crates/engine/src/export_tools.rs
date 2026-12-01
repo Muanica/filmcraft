@@ -292,6 +292,9 @@ fn apply_flat_overrides(settings: &mut ExportSettings, p: &Value, cmd: &str) -> 
     if let Some(v) = bool_p(p, "h264IntraOnly") {
         settings.h264_intra_only = v;
     }
+    if let Some(v) = bool_p(p, "h264Fast") {
+        settings.h264_fast = v;
+    }
     if let Some(v) = str_p(p, "audioCodec") {
         settings.audio.codec = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "audioCodec: auto | aac | pcm | flac"))?;
     }

@@ -243,6 +243,32 @@ fn h264_profile_and_intra_parameters() {
     }
 }
 
+/// `h264Fast` (the Simple export, proxies) chooses the built-in encoder's fast settings; off by
+/// default. An export with it decodes like any other.
+#[test]
+fn h264_fast_parameter() {
+    let mut s = demo();
+    let r = s.execute("export.resolve", json!({"format": "h264"})).unwrap();
+    assert_eq!(r["settings"]["h264Fast"], false);
+    let r = s.execute("export.resolve", json!({"format": "h264", "h264Fast": true})).unwrap();
+    assert_eq!(r["settings"]["h264Fast"], true);
+    let r = s.execute("export.resolve", json!({"format": "h264", "settings": {"h264Fast": true}})).unwrap();
+    assert_eq!(r["settings"]["h264Fast"], true);
+    let dir = std::env::temp_dir().join(format!("fc-h264fast-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("fast.mp4");
+    let r = s
+        .execute("file.exportMedia", json!({"path": out.to_string_lossy(), "format": "h264", "h264Fast": true, "width": 320, "height": 180, "range": "custom", "startSeconds": 0.0, "endSeconds": 1.0, "wait": true}))
+        .unwrap();
+    assert!(out.is_file() && std::fs::metadata(&out).unwrap().len() > 1000, "{r}");
+    let mut t = crate::Session::default();
+    let r = t.execute("file.import", json!({"paths": [out.to_string_lossy()]})).unwrap();
+    let item = crate::ItemId(r["items"][0].as_u64().unwrap_or_else(|| panic!("the export opens: {r}")));
+    let v = t.project.item(item).unwrap().as_media().unwrap().info.video.clone().expect("a picture");
+    assert_eq!((v.width, v.height), (320, 180));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn wav_resolve_honours_explicit_sample_rates() {
     let mut s = demo();

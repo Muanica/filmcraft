@@ -183,6 +183,8 @@ fn transcode_with_file(
         // is a second or two back. The graphics chip's encoders do not write this, so the proxy is
         // encoded in software, which is quick without motion search.
         h264_intra_only: intra,
+        // a light copy wants to be ready soon, not to be the best picture at its bit rate
+        h264_fast: true,
         part_of_batch: true,
         // a proxy needs no byte-identical output: the graphics chip encodes it where it can
         hardware_encoding: filmcraft_export::HardwareEncoding::Auto,
