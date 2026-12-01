@@ -93,7 +93,7 @@ fn pictures() -> (Image, Image) {
 fn upload(app: &mut FilmcraftApp, ctx: &egui::Context, name: &str, img: &Image) -> egui::TextureId {
     let rgba = Rgba { w: img.w, h: img.h, px: img.over_black_rgba8() };
     // (a key no rendered frame uses: these textures are drawn here only)
-    let key = FrameKey { target: Target::Item(filmcraft_project::ItemId(u64::MAX - 1)), frame: 0, size: W as u32, revision: 0, draft: false };
+    let key = FrameKey { target: Target::Item(filmcraft_project::ItemId(u64::MAX - 1)), frame: 0, size: W as u32, revision: 0, draft: false, nearest: false };
     app.texture_for(ctx, name, key, &rgba)
 }
 

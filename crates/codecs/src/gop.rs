@@ -890,6 +890,23 @@ impl GopCache {
             st.background &= background;
             return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
         }
+        // A scrub's quick picture (`cancel::with_nearest`): the wanted frame's keyframe, or a frame
+        // already decoded after it, rather than every frame up to the wanted one. A decoder already
+        // running inside this GOP towards the frame carries on instead: going back to the keyframe
+        // would throw its progress away. With every frame a keyframe (a proxy) this is the frame.
+        let (i, want_pts) = if filmcraft_media::cancel::nearest() {
+            let key = decode_start(s, i);
+            let key_pts = s.pts(key);
+            if let Some(t) = st.at_or_before(want_pts, draft).filter(|t| t.pts >= key_pts) {
+                HITS.fetch_add(1, Ordering::Relaxed);
+                st.background &= background;
+                return Ok(t);
+            }
+            let running_here = st.next != usize::MAX && st.start <= key && st.next > key && st.next <= i;
+            if running_here { (i, want_pts) } else { (key, key_pts) }
+        } else {
+            (i, want_pts)
+        };
         MISSES.fetch_add(1, Ordering::Relaxed);
         if !background {
             st.background = false;

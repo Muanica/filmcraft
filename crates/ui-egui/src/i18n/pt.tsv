@@ -3750,7 +3750,7 @@
 	the graphics chip ({hw})	chip gráfico ({hw})
 	Done in {s} s, encoded by {by}.	Feito em {s} s · codificação: {by}.
 	Show in folder	Mostrar na pasta
-	Making light copies of the large videos so the preview plays smoothly. The export still uses the originals.	A criar cópias leves dos vídeos grandes para a pré-visualização ficar fluida. A exportação continua a usar os originais.
+	Making light copies of the videos so the preview plays smoothly. The export still uses the originals.	A criar cópias leves dos vídeos para a pré-visualização ficar fluida. A exportação continua a usar os originais.
 	The preview is skipping frames	A pré-visualização está a saltar imagens
 	Make it lighter	Tornar mais leve
 	Tracks scroll bar	Barra de deslocamento das faixas

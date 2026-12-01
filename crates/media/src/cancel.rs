@@ -29,6 +29,7 @@ thread_local! {
     static CATCH_UP: Cell<Option<Tick>> = const { Cell::new(None) };
     static DRAFT: Cell<bool> = const { Cell::new(false) };
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    static NEAREST: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` as background work when `on` (restoring the previous hint after): a thumbnail, not a
@@ -67,6 +68,23 @@ pub fn draft() -> bool {
     DRAFT.with(Cell::get)
 }
 
+/// Run `f` with the nearest-picture hint `on` (restoring the previous one after): a video source
+/// whose wanted frame is not decoded yet answers with the nearest picture it can reach at once,
+/// its keyframe (or a frame already decoded between that keyframe and the wanted one), instead of
+/// decoding up to the wanted frame. What a scrub shows while the exact frame is on its way.
+pub fn with_nearest<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let prev = NEAREST.with(|c| c.replace(on));
+    let r = f();
+    NEAREST.with(|c| c.set(prev));
+    r
+}
+
+/// Whether the work running on this thread asks for the nearest picture (off unless inside
+/// [`with_nearest`]`(true, …)`).
+pub fn nearest() -> bool {
+    NEAREST.with(Cell::get)
+}
+
 /// Run `f` with the catch-up hint `margin` (restoring the previous one after): frames shown more
 /// than `margin` before the requested time are late (`Some(Tick::ZERO)`: everything before it).
 /// The margin is measured in media time at normal speed; a wrong guess (a sped-up or reversed
@@ -91,12 +109,13 @@ pub struct Context {
     catch_up: Option<Tick>,
     draft: bool,
     background: bool,
+    nearest: bool,
 }
 
 impl Context {
     /// This thread's hints.
     pub fn current() -> Self {
-        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background() }
+        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background(), nearest: nearest() }
     }
 
     /// Run `f` with these hints, restoring this thread's however `f` ends (a pool thread must
@@ -106,18 +125,21 @@ impl Context {
             catch_up: Option<Tick>,
             draft: bool,
             background: bool,
+            nearest: bool,
         }
         impl Drop for Restore {
             fn drop(&mut self) {
                 CATCH_UP.with(|c| c.set(self.catch_up));
                 DRAFT.with(|c| c.set(self.draft));
                 BACKGROUND.with(|c| c.set(self.background));
+                NEAREST.with(|c| c.set(self.nearest));
             }
         }
         let _restore = Restore {
             catch_up: CATCH_UP.with(|c| c.replace(self.catch_up)),
             draft: DRAFT.with(|c| c.replace(self.draft)),
             background: BACKGROUND.with(|c| c.replace(self.background)),
+            nearest: NEAREST.with(|c| c.replace(self.nearest)),
         };
         self.cancel.run(f)
     }

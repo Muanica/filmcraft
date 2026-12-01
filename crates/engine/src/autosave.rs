@@ -256,10 +256,11 @@ pub struct MediaPrefs {
     /// "Enable proxies": playback and monitors read attached proxies (the monitors' Toggle
     /// Proxies button). Export always uses full-resolution media.
     pub enable_proxies: bool,
-    /// "Automatic proxies": after an import, light copies of the videos a weak computer cannot
-    /// preview smoothly are made in the background, and proxies are turned on. `auto` (on
-    /// computers with four or fewer processor threads) | `on` | `off`; empty (off) until the app
-    /// chooses `auto` at its start, so a session without the app (tests, the CLI) is unchanged.
+    /// "Automatic proxies": after an import, and for the videos of a project opened without them,
+    /// light copies of every video (every frame a keyframe) are made in the background, and
+    /// proxies are turned on. `auto` | `on` (the same, on every computer) | `off`; empty (off)
+    /// until the app chooses `auto` at its start, so a session without the app (tests, the CLI) is
+    /// unchanged.
     pub auto_proxies: String,
     pub allow_duplicate_media: bool,
     pub create_folder_for_imported_projects: bool,

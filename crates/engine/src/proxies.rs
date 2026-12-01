@@ -55,6 +55,7 @@ pub const PRESETS: &[Preset] = &[
     Preset { id: "prores_lt_half", label: "ProRes 422 LT, ½ size", format: Format::ProRes, scale: 0.5, prores: "lt", extension: "mov", proxy: true },
     Preset { id: "h264_quarter", label: "H.264, ¼ size", format: Format::H264, scale: 0.25, prores: "", extension: "mp4", proxy: true },
     Preset { id: "h264_half", label: "H.264, ½ size", format: Format::H264, scale: 0.5, prores: "", extension: "mp4", proxy: true },
+    Preset { id: "h264_same", label: "H.264, same size (every frame a keyframe)", format: Format::H264, scale: 1.0, prores: "", extension: "mp4", proxy: true },
     Preset { id: "prores_lt", label: "ProRes 422 LT (full size)", format: Format::ProRes, scale: 1.0, prores: "lt", extension: "mov", proxy: false },
     Preset { id: "prores_hq", label: "ProRes 422 HQ (full size)", format: Format::ProRes, scale: 1.0, prores: "hq", extension: "mov", proxy: false },
     Preset { id: "h264", label: "H.264 (full size)", format: Format::H264, scale: 1.0, prores: "", extension: "mp4", proxy: false },
@@ -556,53 +557,61 @@ pub fn weak_computer() -> bool {
     std::thread::available_parallelism().map_or(true, |n| n.get() <= 4)
 }
 
-/// The proxy preset for a video a weak computer cannot preview smoothly, `None` for the others:
-/// 720p and larger (a long-GOP file there is slow to jump around in too), more than 30 frames a
-/// second, or HEVC / VP9 / AV1 (heavier to decode). Half
-/// size, a quarter from 4K, so the proxy is about 960×540.
-pub fn heavy_video_preset(m: &MediaClip) -> Option<&'static str> {
+/// The proxy preset for a video: every video gets a light copy, as a scrub on any file with
+/// keyframes a second or two apart jumps back to the keyframe and decodes forward, on an SD file as
+/// on a 4K one. 4K and larger get a quarter, 720p and larger (or more than 30 frames a second, or
+/// HEVC / VP9 / AV1) half, so the copy is about 960×540; smaller videos keep their size, and gain
+/// every frame a keyframe. `None` for what is not a video.
+pub fn proxy_preset_for(m: &MediaClip) -> Option<&'static str> {
     let v = m.info.video.as_ref()?;
-    if m.info.kind != MediaKind::Movie {
+    if m.info.kind != MediaKind::Movie || v.width == 0 || v.height == 0 {
         return None;
     }
     let pixels = u64::from(v.width) * u64::from(v.height);
     let fps = if v.frame_rate.den > 0 { v.frame_rate.num as f64 / v.frame_rate.den as f64 } else { 0.0 };
     let codec = v.codec.to_ascii_lowercase();
     let hard_codec = ["hevc", "h.265", "vp9", "av1"].iter().any(|c| codec.contains(c));
-    if pixels >= 3_500_000 {
-        Some("h264_quarter")
-    } else if pixels >= 900_000 || fps > 31.0 || (hard_codec && pixels > 640 * 480) {
-        Some("h264_half")
+    Some(if pixels >= 3_500_000 {
+        "h264_quarter"
+    } else if pixels >= 900_000 || ((fps > 31.0 || hard_codec) && pixels > 640 * 480) {
+        "h264_half"
     } else {
-        None
-    }
+        "h264_same"
+    })
 }
 
 /// Preferences ▸ Media ▸ Automatic proxies, after an import (see [`crate::autosave::MediaPrefs`]):
 /// a background job per preset makes light copies of the heavy videos among `items` that have no
 /// proxy yet, and proxies are turned on. `Value::Null` when there was nothing to do.
 pub fn auto_proxies(s: &mut Session, items: &[ItemId]) -> Result<Value> {
-    let wanted = match s.prefs.media.auto_proxies.as_str() {
-        "on" => true,
-        "auto" => weak_computer(),
-        _ => false,
-    };
-    if !wanted {
+    // `auto` is on for every computer: a copy helps a scrub on a fast machine too, and on a slow
+    // one it is what makes the preview usable
+    if !matches!(s.prefs.media.auto_proxies.as_str(), "on" | "auto") {
         return Ok(Value::Null);
     }
     let mut by_preset: Vec<(&'static str, Vec<u64>)> = Vec::new();
+    let mut has_proxy = false;
     for &i in items {
         let Some(m) = s.project.item(i).and_then(|x| x.as_media()) else { continue };
-        if m.proxy.is_some() || !matches!(m.media, MediaRef::File { .. }) {
+        if m.proxy.is_some() {
+            has_proxy = true;
             continue;
         }
-        let Some(preset) = heavy_video_preset(m) else { continue };
+        if !matches!(m.media, MediaRef::File { .. }) || s.media.offline_status(i).is_some() {
+            continue;
+        }
+        let Some(preset) = proxy_preset_for(m) else { continue };
         match by_preset.iter_mut().find(|(p, _)| *p == preset) {
             Some((_, list)) => list.push(i.0),
             None => by_preset.push((preset, vec![i.0])),
         }
     }
     if by_preset.is_empty() {
+        // copies made earlier (a project opened again) are used: proxies turned off would leave
+        // them unread
+        if has_proxy && !s.prefs.media.enable_proxies {
+            s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true}))?;
+        }
         return Ok(Value::Null);
     }
     let mut jobs = Vec::new();
@@ -612,7 +621,7 @@ pub fn auto_proxies(s: &mut Session, items: &[ItemId]) -> Result<Value> {
     if !s.prefs.media.enable_proxies {
         s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true}))?;
     }
-    s.toast("Making light copies of the large videos so the preview plays smoothly. The export still uses the originals.");
+    s.toast("Making light copies of the videos so the preview plays smoothly. The export still uses the originals.");
     Ok(json!({"jobs": jobs}))
 }
 
@@ -891,5 +900,16 @@ fn has_file_media(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err("the project has no file-based media".into())
+    }
+}
+
+/// After a project is opened or recovered: automatic proxies for every video already in it that has
+/// none yet (a project made before, or on another computer), so the preview of an old project is as
+/// light as that of a new import. Errors are logged, never in the way of opening.
+pub fn auto_proxies_on_open(s: &mut Session) {
+    let mut items = Vec::new();
+    s.project.root.all_items(&mut items);
+    if let Err(e) = auto_proxies(s, &items) {
+        log::warn!("automatic proxies on open: {e}");
     }
 }

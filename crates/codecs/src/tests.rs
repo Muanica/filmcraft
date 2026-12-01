@@ -902,3 +902,59 @@ fn mp4_colour_comes_from_the_sps_without_colr() {
         assert_eq!(color(&s).primaries, Primaries::Bt601_525);
     }
 }
+
+/// A scrub's quick picture (`cancel::with_nearest`): a frame not decoded yet answers with its
+/// keyframe; the exact request then decodes on from there to the exact frame; a quick picture
+/// asked after that takes the closest frame already decoded since the keyframe.
+#[test]
+fn nearest_picture_is_the_keyframe_then_the_closest_decoded_frame() {
+    use crate::gop::{GopCache, VideoSamples};
+    let Some(path) = fixture_path(
+        "noise_vp9_g20_nearest.ivf",
+        &["-f", "lavfi", "-i", "testsrc2=s=176x144:r=25", "-frames:v", "50", "-c:v", "libvpx-vp9", "-g", "20", "-keyint_min", "20", "-deadline", "realtime", "-speed", "8"],
+    ) else {
+        return;
+    };
+    let Some(reference) = reference_yuv(&path, "yuv420p") else { return };
+    let data = std::fs::read(&path).unwrap();
+    let mut chunks = Vec::new();
+    let mut p = 32;
+    while p + 12 <= data.len() {
+        let sz = u32::from_le_bytes(data[p..p + 4].try_into().unwrap()) as usize;
+        chunks.push(data[p + 12..p + 12 + sz].to_vec());
+        p += 12 + sz;
+    }
+    struct Gop20(Vec<Vec<u8>>);
+    impl VideoSamples for Gop20 {
+        fn count(&self) -> usize {
+            self.0.len()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            i as i64
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            i / 20 * 20
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            (t >= 0 && (t as usize) < self.0.len()).then_some(t as usize)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            Ok(self.0[i].clone())
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn crate::VideoDecoder>> {
+            Ok(Box::new(crate::video::Vp9Decoder::new(None)))
+        }
+    }
+    let s = Gop20(chunks);
+    let cache = GopCache::new(None);
+    let len = 176 * 144 * 3 / 2;
+    let is = |f: &filmcraft_frame::VideoFrame, k: usize| yuv_bytes(f) == reference[k * len..(k + 1) * len];
+    let quick = |k: i64| filmcraft_media::cancel::with_nearest(true, || cache.frame(&s, k)).unwrap();
+    assert!(is(&quick(37), 20), "nothing decoded yet: the keyframe");
+    assert!(is(&cache.frame(&s, 37).unwrap(), 37), "the exact frame after it");
+    // the decoder may have run a frame past 37: either is a frame decoded since the keyframe
+    let q = quick(39);
+    assert!(is(&q, 37) || is(&q, 38), "the closest frame already decoded since the keyframe");
+    assert!(is(&quick(12), 0), "another GOP: its keyframe");
+    assert!(is(&cache.frame(&s, 39).unwrap(), 39), "exact requests stay exact");
+}

@@ -484,12 +484,12 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
 /// smoothly (here 60 frames a second) starts a light copy that attaches when done, and turns
 /// proxies on; a light video gets none, and with the preference off nothing happens.
 #[test]
-fn automatic_proxies_make_light_copies_of_heavy_videos_only() {
+fn automatic_proxies_make_light_copies_of_every_video() {
     let root = tmp_dir("auto-proxy");
-    let heavy = root.join("heavy.mov");
-    crate::media_test_util::make_movie_at(&heavy, DemoScene::OceanSunset, W, H, filmcraft_time::FrameRate::FPS_60, 12, 0);
-    let light = root.join("light.mov");
-    make_movie(&light, DemoScene::OceanSunset, W, H, 6);
+    let fast = root.join("fast.mov");
+    crate::media_test_util::make_movie_at(&fast, DemoScene::OceanSunset, W, H, filmcraft_time::FrameRate::FPS_60, 12, 0);
+    let small = root.join("small.mov");
+    make_movie(&small, DemoScene::OceanSunset, W, H, 6);
     let import = |s: &mut Session, p: &std::path::Path| {
         let r = s.execute("file.import", json!({"paths": [p.to_string_lossy()]})).unwrap();
         (crate::ItemId(r["items"][0].as_u64().unwrap()), r)
@@ -497,29 +497,68 @@ fn automatic_proxies_make_light_copies_of_heavy_videos_only() {
 
     let mut off = Session::default();
     off.execute("prefs.set", json!({"key": "media.autoProxies", "value": "off"})).unwrap();
-    let (_, r) = import(&mut off, &heavy);
+    let (_, r) = import(&mut off, &fast);
     assert!(r.get("ingest").is_none_or(|v| v.is_null()), "off: no copy ({r})");
     assert!(!off.prefs.media.enable_proxies);
 
+    // `auto` is on whatever the computer
     let mut s = Session::default();
-    s.execute("prefs.set", json!({"key": "media.autoProxies", "value": "on"})).unwrap();
-    let (_, r) = import(&mut s, &light);
-    assert!(r.get("ingest").is_none_or(|v| v.is_null()), "a light video needs no copy ({r})");
-    assert!(!s.prefs.media.enable_proxies, "nothing to turn on yet");
-    let (item, r) = import(&mut s, &heavy);
-    let job = r["ingest"]["jobs"][0]["job"].as_u64().unwrap_or_else(|| panic!("a copy of the heavy video: {r}"));
-    assert!(s.prefs.media.enable_proxies, "proxies are turned on to use the copy");
-    let done = |s: &Session| s.jobs.iter().any(|j| j.id == job && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    s.execute("prefs.set", json!({"key": "media.autoProxies", "value": "auto"})).unwrap();
+    let mut jobs = Vec::new();
+    let mut items = Vec::new();
+    for p in [&small, &fast] {
+        let (item, r) = import(&mut s, p);
+        jobs.push(r["ingest"]["jobs"][0]["job"].as_u64().unwrap_or_else(|| panic!("a copy of every video: {r}")));
+        items.push(item);
+    }
+    assert!(s.prefs.media.enable_proxies, "proxies are turned on to use the copies");
+    wait_for_jobs(&mut s, &jobs);
+    for item in items {
+        assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_some(), "the copy is attached");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn wait_for_jobs(s: &mut Session, jobs: &[u64]) {
+    let done = |s: &Session| jobs.iter().all(|id| s.jobs.iter().any(|j| j.id == *id && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
     for _ in 0..1200 {
-        if done(&s) {
+        if done(s) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert!(done(&s), "the copy finishes");
+    assert!(done(s), "the copies finish");
     s.poll_persistence();
-    let m = s.project.item(item).unwrap().as_media().unwrap();
-    assert!(m.proxy.is_some(), "the copy is attached to the heavy video");
+}
+
+/// A project opened again gets copies of its videos that have none (made before automatic
+/// proxies, or on another computer), and proxies turned back on for the copies it has.
+#[test]
+fn opening_a_project_makes_the_missing_copies_and_turns_proxies_on() {
+    let root = tmp_dir("auto-proxy-open");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::OceanSunset, W, H, 6);
+    let proj = root.join("p.fcproj");
+    let (mut s, items, _) = session_with(&[&a]);
+    s.execute("file.saveAs", json!({"path": proj.to_string_lossy()})).unwrap();
+
+    let mut t = Session::default();
+    t.execute("prefs.set", json!({"key": "media.autoProxies", "value": "auto"})).unwrap();
+    t.execute("file.open", json!({"path": proj.to_string_lossy()})).unwrap();
+    let jobs: Vec<u64> = t.jobs.iter().map(|j| j.id).collect();
+    assert!(!jobs.is_empty(), "a copy of the video already in the project");
+    wait_for_jobs(&mut t, &jobs);
+    assert!(t.project.item(items[0]).unwrap().as_media().unwrap().proxy.is_some());
+    t.execute("file.save", json!({})).unwrap();
+
+    // proxies off, then the project opened again: the copy is there, so proxies come back on
+    let mut u = Session::default();
+    u.execute("prefs.set", json!({"key": "media.autoProxies", "value": "auto"})).unwrap();
+    assert!(!u.prefs.media.enable_proxies);
+    u.execute("file.open", json!({"path": proj.to_string_lossy()})).unwrap();
+    assert!(u.jobs.is_empty(), "no second copy");
+    assert!(u.prefs.media.enable_proxies, "the copy is used");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The H.264 proxies have every frame a keyframe (a scrub decodes one frame, not a GOP); ProRes
@@ -527,7 +566,7 @@ fn automatic_proxies_make_light_copies_of_heavy_videos_only() {
 #[test]
 fn h264_proxies_are_every_frame_a_keyframe() {
     use crate::proxies::{preset, wants_every_frame_a_keyframe};
-    for id in ["h264_quarter", "h264_half"] {
+    for id in ["h264_quarter", "h264_half", "h264_same"] {
         assert!(wants_every_frame_a_keyframe(preset(id).unwrap()), "{id}");
     }
     for id in ["prores_proxy_quarter", "prores_proxy_half", "prores_lt_half", "h264", "prores_lt", "prores_hq"] {
@@ -544,7 +583,7 @@ fn a_720p_video_is_worth_an_automatic_proxy() {
     make_movie(&a, DemoScene::OceanSunset, 1280, 720, 6);
     let (s, items, _) = session_with(&[&a]);
     let m = s.project.item(items[0]).unwrap().as_media().unwrap();
-    assert_eq!(crate::proxies::heavy_video_preset(m), Some("h264_half"));
+    assert_eq!(crate::proxies::proxy_preset_for(m), Some("h264_half"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

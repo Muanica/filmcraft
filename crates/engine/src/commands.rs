@@ -1935,7 +1935,7 @@ fn build() -> Vec<CommandSpec> {
                     Value::Null
                 }
             };
-            // without Ingest Settings of its own, a weak computer gets light copies of heavy videos
+            // without Ingest Settings of its own, every video gets a light copy (Automatic proxies)
             if ingest.is_null() {
                 ingest = match crate::proxies::auto_proxies(s, &item_ids) {
                     Ok(v) => v,
@@ -5744,6 +5744,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
+    crate::proxies::auto_proxies_on_open(s);
     Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
 }
 
@@ -5762,6 +5763,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
         s.events.push(crate::Event::OpenSequence(seq));
     }
     crate::relink::on_open(s);
+    crate::proxies::auto_proxies_on_open(s);
     // Our own journal must hold the recovered state before the old one is deleted.
     s.sync_persistence();
     let per = s.persistence.as_mut().ok_or_else(|| EngineError::Other("recovery is not running".into()))?;

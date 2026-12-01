@@ -81,7 +81,8 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
     };
     // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
     let draft = crate::frames::draft_playback(playing, scale, app.session.prefs.playback.draft_decode);
-    let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
+    let key = FrameKey { target, frame, size: size_key, revision: rev, draft, nearest: false };
+    let nearest_key = FrameKey { nearest: true, draft: false, ..key };
     let project = app.session.project.clone();
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
     // while playing, which way: frames on the other side of the playhead are not due yet
@@ -93,6 +94,11 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
             app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, rate.frame_at(duration) - 1);
         }
     } else {
+        // the scrub's quick picture first (the keyframe of each layer's source, decoded at once),
+        // then the exact frame, which the decoder reaches from there
+        if !app.frames.is_ready(&key) {
+            app.frames.request_in_view(nearest_key, rate.tick_of(frame), scale, &project, NEAREST_VIEW);
+        }
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
     let asked = asked_before(app, prefix, key, playing);
@@ -112,6 +118,7 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
             .get_plan(&key)
             .map(|p| (key, p))
             .or_else(|| app.frames.nearest_plan(key, back))
+            .or_else(|| (!playing).then(|| app.frames.get_plan(&nearest_key).map(|p| (nearest_key, p))).flatten())
             .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
             .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
         match found {
@@ -119,10 +126,10 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
         }
     } else if grid {
-        let recent = playing_recent(app, key, dir);
+        let recent = playing_recent(app, key, dir).or((!playing).then_some(nearest_key));
         cpu_texture_as(app, &ctx, &tex_name, key, &asked, recent, display, true, back)
     } else {
-        let recent = playing_recent(app, key, dir);
+        let recent = playing_recent(app, key, dir).or((!playing).then_some(nearest_key));
         cpu_texture_as(app, &ctx, &tex_name, key, &asked, recent, display, false, back)
     };
     let exact = on_screen == Some(key);
@@ -150,7 +157,7 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
             Target::Sequence(s) if mv.transparency_grid => Target::SequenceLive(s),
             t => t,
         };
-        let rkey = FrameKey { target: rtarget, frame: rf, size: size_key, revision: rev, draft: false };
+        let rkey = FrameKey { target: rtarget, frame: rf, size: size_key, revision: rev, draft: false, nearest: false };
         app.frames.request(rkey, rate.tick_of(rf), scale, &project, 1);
         let rpic = fit(ra, display_w, frame_size.1 as f32);
         if mv.transparency_grid {
@@ -704,6 +711,10 @@ pub(crate) fn cpu_texture(
 /// [`cpu_texture`], looking back `back` frames (in the play direction) instead of six earlier
 /// ones, and keeping the frame's alpha when `alpha` is set (the Transparency Grid).
 #[allow(clippy::too_many_arguments)]
+/// The view of a monitor's scrub picture ([`FrameKey::nearest`]): its own, so asking for the exact
+/// frame in view 0 does not cancel it, and the next scrub position replaces it.
+const NEAREST_VIEW: u32 = 7;
+
 fn cpu_texture_as(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -782,7 +793,7 @@ fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, 
         let frame = rate.frame_at(time);
         // a revision of its own, so this render never replaces what the monitor caches
         let revision = app.session.revision ^ 0x5eed_d70b_0000_0000 ^ armed.clip.rotate_left(17) ^ armed.effect as u64;
-        let key = FrameKey { target, frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision, draft: false };
+        let key = FrameKey { target, frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision, draft: false, nearest: false };
         ctx.data_mut(|d| d.insert_temp(pending_id, EyedropperPick { uv, key, time: rate.tick_of(frame), project: std::sync::Arc::new(project) }));
     }
     let Some(pick) = ctx.data(|d| d.get_temp::<EyedropperPick>(pending_id)) else { return };

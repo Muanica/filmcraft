@@ -69,6 +69,10 @@ pub struct FrameKey {
     /// ([`filmcraft_media::cancel::with_draft`]). Draft frames have their own keys, so a paused
     /// monitor, an export or a render never shows one.
     pub draft: bool,
+    /// A scrub's quick picture ([`filmcraft_media::cancel::with_nearest`]): each video layer shows
+    /// the nearest picture its source reaches at once (its keyframe) while the exact frame, asked
+    /// for under the same key with this off, is decoded. Shown only until that one is ready.
+    pub nearest: bool,
 }
 
 /// Whether a monitor frame is requested with draft decoding ([`FrameKey::draft`]): only while
@@ -1018,7 +1022,7 @@ impl FrameServer {
     /// The most recent cached frame for `target` at or before `frame` within `max_back` frames.
     pub fn nearest(&self, target: Target, frame: i64, size: u32, revision: u64, max_back: i64) -> Option<Arc<Rgba>> {
         for d in 0..=max_back {
-            if let Some(v) = self.get(&FrameKey { target, frame: frame - d, size, revision, draft: false }) {
+            if let Some(v) = self.get(&FrameKey { target, frame: frame - d, size, revision, draft: false, nearest: false }) {
                 return Some(v);
             }
         }
@@ -1232,7 +1236,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
             filmcraft_media::cancel::with_draft(job.key.draft, || {
-                filmcraft_media::cancel::with_background(is_background(job), || {
+                filmcraft_media::cancel::with_nearest(job.key.nearest, || filmcraft_media::cancel::with_background(is_background(job), || {
                     if let Target::SequencePlan(seq, caps) = job.key.target {
                         let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
                         loading = filmcraft_media::pending::take();
@@ -1250,7 +1254,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         }
                         pv
                     }
-                })
+                }))
             })
         })
     });
@@ -1411,7 +1415,7 @@ mod tests {
 
     #[test]
     fn a_request_replaces_only_its_own_views_older_frame() {
-        let key = |frame, size| FrameKey { target: Target::Item(ItemId(1)), frame, size, revision: 0, draft: false };
+        let key = |frame, size| FrameKey { target: Target::Item(ItemId(1)), frame, size, revision: 0, draft: false, nearest: false };
         // the Trim Monitor at a cut inside one take: one item at one size in two pictures
         assert!(!same_view((&key(120, 500), 2), (&key(119, 500), 1)), "the other picture's frame is kept");
         assert!(same_view((&key(121, 500), 2), (&key(120, 500), 2)), "its own older frame is replaced");
@@ -1432,7 +1436,7 @@ mod tests {
         // stand-in entry in `in_flight` that no worker owns, so no decode can finish it first.
         let s = filmcraft_engine::Session::default();
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
-        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false, nearest: false };
         let running = Arc::new(AtomicBool::new(false));
         fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1));
         fs.request_in_view(key(121), Tick::ZERO, 1.0, &s.project, 2);
@@ -1452,7 +1456,7 @@ mod tests {
         // picture asks for that exact frame; then playback stops.
         let s = filmcraft_engine::Session::default();
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
-        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false, nearest: false };
         let prefetching = Arc::new(AtomicBool::new(false));
         let other = Arc::new(AtomicBool::new(false));
         fs.shared.in_flight.lock().unwrap().push((key(120), prefetching.clone(), true, 0));
@@ -1474,7 +1478,7 @@ mod tests {
         // outgoing one's last frame); a trim then moves one of them on while the other still waits.
         let s = filmcraft_engine::Session::default();
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
-        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false, nearest: false };
         let running = Arc::new(AtomicBool::new(false));
         fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1));
         fs.request_in_view(key(120), Tick::ZERO, 1.0, &s.project, 2);
@@ -1531,7 +1535,7 @@ mod tests {
     /// #1673: the recent-frame fallback looks at frames already played, newest revision first.
     #[test]
     fn recent_frames_lie_on_the_played_side() {
-        let key = FrameKey { target: Target::Sequence(ItemId(1)), frame: 10, size: 1000, revision: 5, draft: false };
+        let key = FrameKey { target: Target::Sequence(ItemId(1)), frame: 10, size: 1000, revision: 5, draft: false, nearest: false };
         let fwd: Vec<(i64, u64)> = recent_keys(key, 1, 2, 1).map(|k| (k.frame, k.revision)).collect();
         assert_eq!(fwd, [(10, 5), (10, 4), (9, 5), (9, 4), (8, 5), (8, 4)]);
         let rev: Vec<(i64, u64)> = recent_keys(key, -1, 2, 1).map(|k| (k.frame, k.revision)).collect();
@@ -1709,7 +1713,7 @@ mod tests {
         let s = filmcraft_engine::Session::default();
         let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 3);
         let p = Arc::new(filmcraft_project::Project::new("Frames"));
-        let key = FrameKey { target: Target::Item(ItemId(999)), frame: 0, size: 32, revision: 0, draft: false };
+        let key = FrameKey { target: Target::Item(ItemId(999)), frame: 0, size: 32, revision: 0, draft: false, nearest: false };
         server.request(key, filmcraft_time::Tick::ZERO, 0.1, &p, 0);
         let (shared, project) = (Arc::downgrade(&server.shared), Arc::downgrade(&p));
         drop(p);
@@ -1732,7 +1736,7 @@ mod tests {
         let s = filmcraft_engine::Session::default();
         let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
         let job = Job {
-            key: FrameKey { target: Target::Item(ItemId(999)), frame: 0, size: 32, revision: 0, draft: false },
+            key: FrameKey { target: Target::Item(ItemId(999)), frame: 0, size: 32, revision: 0, draft: false, nearest: false },
             queued: web_time::Instant::now(),
             cancel: Default::default(),
             prefetch: false,
@@ -1797,7 +1801,7 @@ mod tests {
         let p = Arc::new(p);
         let s = filmcraft_engine::Session::default();
         let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 2);
-        let key = |caps| FrameKey { target: Target::SequencePlan(seq, caps), frame: 0, size: 1000, revision: 0, draft: false };
+        let key = |caps| FrameKey { target: Target::SequencePlan(seq, caps), frame: 0, size: 1000, revision: 0, draft: false, nearest: false };
         for caps in [DeviceCaps::NONE, DeviceCaps::ALL] {
             server.request(key(caps), Tick::ZERO, 1.0, &p, 0);
         }
