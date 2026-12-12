@@ -35,7 +35,7 @@ const GAP: f32 = 8.0;
 const DRAG_PREFIX: &str = "simple:";
 
 /// (id, label, icon). The label is the English source text, translated where drawn.
-const CATEGORIES: [(&str, &str, Icon); 9] = [
+const CATEGORIES: [(&str, &str, Icon); 10] = [
     ("media", "Media", Icon::Film),
     ("audio", "Audio", Icon::Audio),
     ("text", "Text", Icon::Type),
@@ -43,6 +43,7 @@ const CATEGORIES: [(&str, &str, Icon); 9] = [
     ("shapes", "Shapes", Icon::Square),
     ("effects", "Effects", Icon::Fx),
     ("transitions", "Transitions", Icon::Slide),
+    ("filters", "Filters", Icon::Sparkle),
     ("captions", "Captions", Icon::Captions),
     ("color", "Color", Icon::Adjust),
 ];
@@ -402,6 +403,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         "shapes" => shape_tiles(app, &mut child, body),
         "effects" => effect_grid(app, &mut child, body, EffectKind::Video),
         "transitions" => effect_grid(app, &mut child, body, EffectKind::VideoTransition),
+        "filters" => filter_tiles(app, &mut child, body),
         "captions" => crate::simple_captions::show(app, &mut child, body),
         "color" => crate::panels::lumetri::show(app, &mut child, body),
         _ => media(app, &mut child, body),
@@ -488,11 +490,12 @@ fn effect_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, kind: Effe
         crate::widgets::search_field(&mut child, &mut q, tl!("Search effects"), sr.width(), &t);
     }
     app.ui.effects_search = q.clone();
-    let defs: Vec<&'static EffectDef> = filmcraft_project::effect_defs()
+    let mut defs: Vec<&'static EffectDef> = filmcraft_project::effect_defs()
         .iter()
         .filter(|d| d.kind == kind && crate::simple_fx::listed(d))
         .filter(|d| q.trim().is_empty() || crate::i18n::matches_query(crate::i18n::t(d.name), q.trim()) || crate::i18n::matches_query(d.name, q.trim()))
         .collect();
+    defs.sort_by_key(|d| crate::simple_fx::order(d));
     let body = Rect::from_min_max(pos2(rect.min.x, sr.max.y + 4.0), rect.max);
     let size = vec2(TILE_W, PIC_H + LABEL_H);
     let mut apply: Option<&'static str> = None;
@@ -563,6 +566,123 @@ fn apply_effect(app: &mut FilmcraftApp, id: &str) {
         Ok(_) => {}
         Err(_) if is_transition => app.ui.status = tl!("Put the playhead on a cut between two clips, or drag the transition onto the cut").to_string(),
         Err(_) => app.ui.status = tl!("Click a clip on the timeline first, or drag the effect onto it").to_string(),
+    }
+}
+
+/// The filters category: one tile per Color Grading preset (a look in one click), grouped by a
+/// folder menu, and a None tile that takes the look off. A filter swaps the clip's last Color
+/// Grading instead of stacking a new one (`lumetri.applyPreset` with `replace`), so trying looks one
+/// after another keeps one grade; the Color category grades by hand on top of the look.
+fn filter_tiles(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    use filmcraft_render::lumetri_presets as lp;
+    let t = app.tokens;
+    let folder_id = egui::Id::unique("simple-filter-folder");
+    let mut folder: String = ui.ctx().data(|d| d.get_temp::<String>(folder_id)).unwrap_or_default();
+    let bar = Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2((rect.width() - 16.0).max(0.0), 24.0));
+    {
+        let shown = if folder.is_empty() { tl!("All filters").to_string() } else { crate::i18n::t(&folder).to_string() };
+        let resp = crate::widgets::dropdown_text(ui, bar, &shown, &t, egui::Id::unique("simple-filter-folder-combo"));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &shown));
+        app.auto.add_response("simple.filters.folder", &resp, tl!("Filter group"));
+        egui::Popup::menu(&resp).show(|ui| {
+            if ui.selectable_label(folder.is_empty(), tl!("All filters")).clicked() {
+                folder.clear();
+            }
+            for f in lp::FOLDERS {
+                if ui.selectable_label(folder == f, crate::i18n::t(f)).clicked() {
+                    folder = f.to_string();
+                }
+            }
+        });
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(folder_id, folder.clone()));
+    let presets: Vec<lp::LumetriPreset> = lp::presets().into_iter().filter(|p| folder.is_empty() || p.folder == folder).collect();
+    let body = Rect::from_min_max(pos2(rect.min.x, bar.max.y + 6.0), rect.max);
+    let size = vec2(TILE_W, PIC_H + LABEL_H);
+    let n = presets.len() + 1;
+    // Some(None): take the filter off; Some(Some(name)): apply
+    let mut chosen: Option<Option<&'static str>> = None;
+    scrolling(
+        ui,
+        body,
+        "simple-filter-grid",
+        |w| grid(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 0.0)), size, n).1,
+        |ui, area| {
+            let (rects, _) = grid(area, size, n);
+            for (k, r) in rects.into_iter().enumerate() {
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let preset = if k == 0 { None } else { presets.get(k - 1) };
+                let key = preset.map_or("none", |p| p.name);
+                let name = preset.map_or_else(|| tl!("None").to_string(), |p| crate::i18n::t(p.name).to_string());
+                let resp = ui.interact(r, egui::Id::unique(("simple-filter", key)), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                app.auto.add_response(&format!("simple.filter.{}", crate::dock::slug(key)), &resp, &name);
+                let pic = Rect::from_min_size(r.min, vec2(r.width(), PIC_H));
+                match preset {
+                    Some(p) => {
+                        let tex = crate::panels::effects::preset_texture(app, ui.ctx(), p, 160);
+                        ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        ui.painter().rect_filled(pic, 6.0, t.field_bg);
+                        icons::paint(ui.painter(), Rect::from_center_size(pic.center(), vec2(22.0, 22.0)), Icon::Close, t.text_dim);
+                    }
+                }
+                let hovered = resp.hovered();
+                ui.painter().rect_stroke(
+                    pic,
+                    6.0,
+                    Stroke::new(if hovered { 2.0 } else { 1.0 }, if hovered { t.accent } else { t.field_border }),
+                    StrokeKind::Inside,
+                );
+                let label = ui.painter().layout(name.clone(), Tokens::ui(11.0), t.text, r.width() - 4.0);
+                ui.painter().with_clip_rect(r).galley(pos2(r.center().x - label.size().x / 2.0, pic.max.y + 4.0), label, t.text);
+                crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
+                if resp.clicked() {
+                    chosen = Some(preset.map(|p| p.name));
+                }
+            }
+        },
+    );
+    if let Some(pick) = chosen {
+        apply_filter(app, pick);
+    }
+}
+
+/// Apply Color Grading preset `name` as a filter to the selected clips, or else to the top clip at
+/// the playhead; `None` takes the filter (the clip's last Color Grading) off.
+fn apply_filter(app: &mut FilmcraftApp, name: Option<&str>) {
+    let targets: Vec<u64> = if app.session.state.selection.is_empty() {
+        clip_at_playhead(app).into_iter().collect()
+    } else {
+        app.session.state.selection.iter().map(|c| c.0).collect()
+    };
+    if targets.is_empty() {
+        app.ui.status = tl!("Click a clip on the timeline first").to_string();
+        return;
+    }
+    match name {
+        Some(name) => {
+            if let Err(e) = app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": targets, "replace": true})) {
+                app.ui.status = e.to_string();
+            }
+        }
+        None => {
+            let Some(seq) = app.session.active_sequence() else { return };
+            let last: Vec<(u64, usize)> = targets
+                .iter()
+                .filter_map(|c| seq.find_item(filmcraft_project::ClipId(*c)).map(|(_, it)| (*c, it)))
+                .filter(|(_, it)| it.effects.last().is_some_and(|e| e.effect == "lumetri"))
+                .map(|(c, it)| (c, it.effects.len() - 1))
+                .collect();
+            for (clip, index) in last {
+                if let Err(e) = app.session.execute("effects.remove", json!({"clip": clip, "index": index})) {
+                    app.ui.status = e.to_string();
+                }
+            }
+        }
     }
 }
 

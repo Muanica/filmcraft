@@ -200,7 +200,7 @@ fn lumetri_presets_list_apply_and_thumbnails() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
     let r = s.execute("lumetri.presets", json!({})).unwrap();
-    assert_eq!(r["folders"], json!(["Cinematic", "Film Emulation", "Monochrome", "Technical"]));
+    assert_eq!(r["folders"], json!(filmcraft_render::lumetri_presets::FOLDERS));
     let mono = s.execute("lumetri.presets", json!({"folder": "monochrome"})).unwrap();
     assert!(mono["presets"].as_array().unwrap().iter().all(|p| p["folder"] == "Monochrome"));
     // apply: one undo step adding a configured Color Grading at the end of the clip's effects
@@ -218,6 +218,15 @@ fn lumetri_presets_list_apply_and_thumbnails() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.len(), before);
     assert!(s.execute("lumetri.applyPreset", json!({"name": "No Such Look"})).is_err());
+    // `replace`: a second look takes the place of the first instead of stacking on it
+    s.execute("lumetri.applyPreset", json!({"name": "Neutral Mono"})).unwrap();
+    s.execute("lumetri.applyPreset", json!({"name": "Hard Sun", "replace": true})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(it.effects.len(), before + 1, "replaced, not stacked");
+    let last = it.effects.last().unwrap();
+    assert_ne!(last.param("saturation").unwrap().value, ParamValue::Float(0.0), "the first look is gone");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
     // thumbnails of a folder, written as a PNG
     let path = tmp("lumetri-presets.png");
     let r = s.execute("lumetri.presetThumbnails", json!({"folder": "Technical", "width": 64, "columns": 3, "path": path})).unwrap();
@@ -280,8 +289,8 @@ fn preset_thumbnails_are_written_through_the_host_and_no_wider_than_the_presets(
     assert!(files.read_file(path).unwrap().starts_with(b"\x89PNG"));
     assert!(!std::path::Path::new(path).exists());
     // Asking for more columns than there are presets lays them out in one row.
-    let n = filmcraft_render::lumetri_presets::presets().len();
-    let r = s.execute("lumetri.presetThumbnails", json!({"width": 16, "columns": 32})).unwrap();
+    let n = filmcraft_render::lumetri_presets::presets().iter().filter(|p| p.folder == "Cinematic").count();
+    let r = s.execute("lumetri.presetThumbnails", json!({"folder": "Cinematic", "width": 16, "columns": 32})).unwrap();
     assert_eq!(r["columns"].as_u64(), Some(n as u64));
     assert_eq!(r["width"].as_u64(), Some((n * (16 + 4) + 4) as u64));
 }

@@ -43,7 +43,7 @@ impl FilmcraftApp {
     /// leaves the saved layout in place).
     pub(crate) fn restore_remembered_layout(&mut self, workspace: &str) {
         // the Simple workspace always opens as designed (`dock::saved_workspace`)
-        if workspace == crate::simple_bar::WORKSPACE {
+        if workspace == crate::simple_bar::WORKSPACE || self.simple_only {
             return;
         }
         if let Some(saved) = self.workspaces.last.as_ref().filter(|l| l.name == workspace).and_then(dock::read_saved) {
@@ -61,6 +61,7 @@ impl FilmcraftApp {
     }
 
     pub fn set_workspace(&mut self, name: &str) {
+        let name = if self.simple_only { crate::simple_bar::WORKSPACE } else { name };
         self.ui.workspace = name.to_string();
         self.ui.dock = dock::saved_docking(&self.workspaces, name);
         self.dock_focus = None;

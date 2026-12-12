@@ -133,6 +133,7 @@ impl FilmcraftApp {
             applied_ui_scale: None,
             workspace_restored: false,
             first_run_workspace: None,
+            simple_only: false,
             first_run_language: None,
             engine_call: false,
             workspaces,

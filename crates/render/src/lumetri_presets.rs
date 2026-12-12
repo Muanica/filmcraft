@@ -51,7 +51,7 @@ impl LumetriPreset {
 }
 
 /// The preset folders in Effects panel order.
-pub const FOLDERS: [&str; 4] = ["Cinematic", "Film Emulation", "Monochrome", "Technical"];
+pub const FOLDERS: [&str; 9] = ["Cinematic", "Film Emulation", "Monochrome", "Technical", "Vibrant", "Vintage", "Moody", "Music Video", "Portrait"];
 
 fn fl(v: f64) -> ParamValue {
     ParamValue::Float(v)
@@ -147,6 +147,221 @@ pub fn presets() -> Vec<LumetriPreset> {
             "Legal Range Squeeze",
             "Maps full-range levels into 16–235 (video range) with a luma curve",
             vec![("curve_luma", curve(&[[0.0, 16.0 / 255.0], [1.0, 235.0 / 255.0]]))],
+        ),
+        // ---- Vibrant
+        p(
+            "Vibrant",
+            "Summer Pop",
+            "Bright, warm and saturated",
+            vec![("vibrance", fl(35.0)), ("creative_sat", fl(120.0)), ("temperature", fl(12.0)), ("contrast", fl(15.0))],
+        ),
+        p(
+            "Vibrant",
+            "Tropical",
+            "Lush greens and warm sunny highlights",
+            vec![("vibrance", fl(30.0)), ("temperature", fl(8.0)), ("tint", fl(-10.0)), ("creative_sat", fl(125.0)), ("highlight_tint", rgb(0.6, 0.58, 0.42))],
+        ),
+        p(
+            "Vibrant",
+            "Candy",
+            "Pink-leaning pastel pop",
+            vec![("tint", fl(15.0)), ("vibrance", fl(40.0)), ("faded_film", fl(10.0)), ("highlight_tint", rgb(0.66, 0.5, 0.6))],
+        ),
+        p(
+            "Vibrant",
+            "Fresh Green",
+            "Clean greens with a little bite",
+            vec![("tint", fl(-18.0)), ("vibrance", fl(25.0)), ("temperature", fl(-5.0)), ("contrast", fl(10.0))],
+        ),
+        p("Vibrant", "Vivid Sky", "Deep blue skies with held highlights", vec![("temperature", fl(-12.0)), ("vibrance", fl(45.0)), ("highlights", fl(-20.0))]),
+        p(
+            "Vibrant",
+            "Bright Day",
+            "Lifted exposure and open shadows",
+            vec![("exposure", fl(0.35)), ("shadows", fl(20.0)), ("vibrance", fl(20.0)), ("whites", fl(10.0))],
+        ),
+        // ---- Vintage
+        p(
+            "Vintage",
+            "Seventies",
+            "Warm, faded and slightly muted, like an old print",
+            vec![
+                ("look", ParamValue::Choice(2)),
+                ("look_intensity", fl(70.0)),
+                ("faded_film", fl(30.0)),
+                ("temperature", fl(20.0)),
+                ("creative_sat", fl(85.0)),
+            ],
+        ),
+        p(
+            "Vintage",
+            "Instant Photo",
+            "Soft blacks, cool shadows, warm highlights and dark corners",
+            vec![
+                ("faded_film", fl(35.0)),
+                ("shadow_tint", rgb(0.5, 0.55, 0.6)),
+                ("highlight_tint", rgb(0.62, 0.58, 0.45)),
+                ("contrast", fl(-8.0)),
+                ("vignette_amount", fl(-1.2)),
+            ],
+        ),
+        p(
+            "Vintage",
+            "Old Postcard",
+            "Warm, washed-out colour with a vignette",
+            vec![("temperature", fl(25.0)), ("creative_sat", fl(60.0)), ("faded_film", fl(40.0)), ("vignette_amount", fl(-1.5))],
+        ),
+        p(
+            "Vintage",
+            "Faded Denim",
+            "Cool, faded and soft",
+            vec![("temperature", fl(-15.0)), ("faded_film", fl(40.0)), ("creative_sat", fl(75.0)), ("shadow_tint", rgb(0.42, 0.48, 0.6))],
+        ),
+        p(
+            "Vintage",
+            "Home Video 90s",
+            "Soft, a little magenta and oversaturated",
+            vec![("tint", fl(8.0)), ("saturation", fl(115.0)), ("contrast", fl(-12.0)), ("faded_film", fl(20.0)), ("sharpen", fl(-30.0))],
+        ),
+        p(
+            "Vintage",
+            "Dusty Rose",
+            "Faded with pink highlights",
+            vec![("tint", fl(20.0)), ("faded_film", fl(25.0)), ("creative_sat", fl(80.0)), ("highlight_tint", rgb(0.62, 0.5, 0.52))],
+        ),
+        p(
+            "Vintage",
+            "Sun-Bleached",
+            "Bright, faded and warm, as if left in the sun",
+            vec![("exposure", fl(0.3)), ("faded_film", fl(45.0)), ("creative_sat", fl(70.0)), ("temperature", fl(15.0))],
+        ),
+        // ---- Moody
+        p(
+            "Moody",
+            "Moody Forest",
+            "Dark, green shadows and less colour",
+            vec![("tint", fl(-15.0)), ("saturation", fl(75.0)), ("shadows", fl(-20.0)), ("shadow_tint", rgb(0.42, 0.52, 0.45)), ("vignette_amount", fl(-1.5))],
+        ),
+        p(
+            "Moody",
+            "Overcast",
+            "Grey daylight: soft and cool",
+            vec![("temperature", fl(-10.0)), ("saturation", fl(65.0)), ("contrast", fl(-10.0)), ("highlights", fl(-25.0))],
+        ),
+        p(
+            "Moody",
+            "Noir Contrast",
+            "Almost colourless, hard contrast and dark corners",
+            vec![("saturation", fl(10.0)), ("contrast", fl(55.0)), ("blacks", fl(-30.0)), ("vignette_amount", fl(-2.5))],
+        ),
+        p(
+            "Moody",
+            "Midnight Blue",
+            "Dark and deep blue",
+            vec![("temperature", fl(-55.0)), ("exposure", fl(-0.6)), ("look", ParamValue::Choice(8)), ("look_intensity", fl(60.0))],
+        ),
+        p(
+            "Moody",
+            "Ember",
+            "Warm firelight with deep shadows",
+            vec![
+                ("temperature", fl(40.0)),
+                ("shadows", fl(-30.0)),
+                ("contrast", fl(30.0)),
+                ("shadow_tint", rgb(0.55, 0.42, 0.36)),
+                ("creative_sat", fl(110.0)),
+            ],
+        ),
+        p(
+            "Moody",
+            "Cold Rain",
+            "Cool, quiet and faded",
+            vec![("temperature", fl(-35.0)), ("tint", fl(5.0)), ("creative_sat", fl(70.0)), ("faded_film", fl(15.0))],
+        ),
+        p(
+            "Moody",
+            "Low Key",
+            "Dark picture with strong contrast",
+            vec![("exposure", fl(-0.5)), ("contrast", fl(35.0)), ("shadows", fl(-35.0)), ("vignette_amount", fl(-2.0))],
+        ),
+        // ---- Music Video
+        p(
+            "Music Video",
+            "Neon Night",
+            "Purple-blue shadows and pink highlights",
+            vec![
+                ("temperature", fl(-25.0)),
+                ("tint", fl(25.0)),
+                ("vibrance", fl(45.0)),
+                ("contrast", fl(25.0)),
+                ("shadow_tint", rgb(0.45, 0.38, 0.62)),
+                ("highlight_tint", rgb(0.62, 0.42, 0.6)),
+            ],
+        ),
+        p(
+            "Music Video",
+            "Club Lights",
+            "Saturated magenta with deep blacks",
+            vec![("tint", fl(30.0)), ("saturation", fl(135.0)), ("contrast", fl(30.0)), ("blacks", fl(-20.0))],
+        ),
+        p(
+            "Music Video",
+            "Cyber Teal",
+            "Strong teal and orange with extra contrast",
+            vec![("look", ParamValue::Choice(1)), ("look_intensity", fl(120.0)), ("tint", fl(-10.0)), ("contrast", fl(25.0))],
+        ),
+        p("Music Video", "Magenta Haze", "Soft magenta glow", vec![("tint", fl(35.0)), ("faded_film", fl(25.0)), ("highlight_tint", rgb(0.66, 0.45, 0.62))]),
+        p(
+            "Music Video",
+            "Red Room",
+            "Red midtones and shadows, punchy",
+            vec![("wheel_midtones", wheel(0.0, 0.35)), ("wheel_shadows", wheel(350.0, 0.3)), ("contrast", fl(30.0)), ("saturation", fl(90.0))],
+        ),
+        p(
+            "Music Video",
+            "Gold Chain",
+            "Rich gold with contrast",
+            vec![("look", ParamValue::Choice(7)), ("look_intensity", fl(110.0)), ("contrast", fl(25.0)), ("vibrance", fl(20.0))],
+        ),
+        p(
+            "Music Video",
+            "Purple Rainfall",
+            "Purple shadows and violet highlights",
+            vec![("wheel_shadows", wheel(280.0, 0.35)), ("wheel_highlights", wheel(300.0, 0.2)), ("contrast", fl(20.0))],
+        ),
+        p(
+            "Music Video",
+            "Strobe White",
+            "Blown-out, bright and pale",
+            vec![("exposure", fl(0.5)), ("contrast", fl(40.0)), ("saturation", fl(60.0)), ("whites", fl(25.0))],
+        ),
+        p(
+            "Music Video",
+            "Acid Green",
+            "Green cast with hard contrast",
+            vec![("tint", fl(-40.0)), ("vibrance", fl(40.0)), ("contrast", fl(30.0)), ("wheel_highlights", wheel(100.0, 0.25))],
+        ),
+        // ---- Portrait
+        p(
+            "Portrait",
+            "Soft Skin",
+            "Gentle contrast, warm and a touch softer",
+            vec![("highlights", fl(-15.0)), ("shadows", fl(15.0)), ("contrast", fl(-8.0)), ("temperature", fl(8.0)), ("sharpen", fl(-20.0))],
+        ),
+        p("Portrait", "Warm Portrait", "Warm skin tones", vec![("temperature", fl(22.0)), ("tint", fl(6.0)), ("vibrance", fl(10.0)), ("shadows", fl(10.0))]),
+        p("Portrait", "Matte Portrait", "Matte blacks and calm colour", vec![("faded_film", fl(30.0)), ("contrast", fl(-5.0)), ("creative_sat", fl(90.0))]),
+        p("Portrait", "Clean Bright", "Bright and clean", vec![("exposure", fl(0.25)), ("whites", fl(15.0)), ("blacks", fl(-5.0)), ("vibrance", fl(12.0))]),
+        p(
+            "Portrait",
+            "Bronze",
+            "Warm bronze tones",
+            vec![("look", ParamValue::Choice(2)), ("look_intensity", fl(60.0)), ("temperature", fl(25.0)), ("contrast", fl(15.0)), ("creative_sat", fl(90.0))],
+        ),
+        p(
+            "Portrait",
+            "Rose Gold",
+            "Warm pink highlights, softly faded",
+            vec![("tint", fl(12.0)), ("temperature", fl(15.0)), ("highlight_tint", rgb(0.66, 0.55, 0.5)), ("faded_film", fl(12.0))],
         ),
     ]
 }

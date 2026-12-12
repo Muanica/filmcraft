@@ -46,7 +46,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         query("color.spaces", "List Colour Spaces", "{}", spaces),
         query("lumetri.presets", "List Color Grading Presets", r#"{"folder":str?}"#, list_presets),
-        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?}"#, has_seq, apply_preset),
+        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?,"replace":bool?}"#, has_seq, apply_preset),
         query(
             "lumetri.presetThumbnails",
             "Color Grading Preset Thumbnails",
@@ -433,7 +433,9 @@ fn list_presets(_: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Color Grading Presets ▸ apply: a new Color Grading configured as the preset on each video clip
-/// (added at the end of the clip's effects, like `effects.apply`).
+/// (added at the end of the clip's effects, like `effects.apply`). With `replace`, a clip whose last
+/// effect is a Color Grading gets the preset in its place instead, so picking one filter after
+/// another swaps the look rather than stacking them.
 fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "lumetri.applyPreset";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
@@ -443,11 +445,15 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "select clips first"));
     }
     let inst = preset.instance();
+    let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let n = s.edit_sequence(&format!("Apply {}", preset.name), |q, _, _| {
         let mut n = 0;
         for t in q.video_tracks.iter_mut() {
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
-                it.effects.push(inst.clone());
+                match it.effects.last_mut() {
+                    Some(last) if replace && last.effect == "lumetri" => *last = inst.clone(),
+                    _ => it.effects.push(inst.clone()),
+                }
                 n += 1;
             }
         }

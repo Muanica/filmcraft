@@ -39,8 +39,9 @@ fn showcase(id: &str) -> &'static [(&'static str, f64)] {
     }
 }
 
-/// Sub-folders a beginner does not need: replaced, specialised or for 360° video.
-const HIDDEN_FOLDERS: [&str; 5] = ["Obsolete", "Immersive Video", "Keying", "Utility", "Time"];
+/// Sub-folders the Simple workspace leaves out: replaced effects and those for 360° video. Keying,
+/// Utility and Time stay: green screen, echoes and frame holds are what a music video is made of.
+const HIDDEN_FOLDERS: [&str; 2] = ["Obsolete", "Immersive Video"];
 
 /// `def` with its starting values.
 pub fn instance(def: &EffectDef) -> EffectInstance {
@@ -74,16 +75,21 @@ pub fn apply_params(app: &FilmcraftApp, effect: &str, clips: Option<Value>) -> V
     p
 }
 
-/// Whether the Simple workspace lists `def`: video effects outside the specialised folders whose
-/// picture changes with their starting values, every video transition, and the audio effects.
+/// Whether the Simple workspace lists `def`: every video effect outside the hidden folders (those
+/// whose starting values leave the picture as it was first, sorted last by [`order`]), every video
+/// transition, and the audio effects.
 pub fn listed(def: &EffectDef) -> bool {
     match def.kind {
         EffectKind::VideoTransition | EffectKind::Audio => true,
         EffectKind::AudioTransition => true,
-        EffectKind::Video => {
-            def.category.first() == Some(&"Video Effects") && !def.category.get(1).is_some_and(|f| HIDDEN_FOLDERS.contains(f)) && visible().contains(&def.id)
-        }
+        EffectKind::Video => def.category.first() == Some(&"Video Effects") && !def.category.get(1).is_some_and(|f| HIDDEN_FOLDERS.contains(f)),
     }
+}
+
+/// Where `def` goes in the Simple effects grid: effects that change the preview picture with their
+/// starting values first, then those that need their values set.
+pub fn order(def: &EffectDef) -> u8 {
+    u8::from(def.kind == EffectKind::Video && !visible().contains(&def.id))
 }
 
 /// The ids of the video effects that change the preview picture with their starting values,

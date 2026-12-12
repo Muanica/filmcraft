@@ -432,6 +432,10 @@ pub struct FilmcraftApp {
     workspace_restored: bool,
     /// Workspace to open when none has been used yet (set by the desktop app).
     pub first_run_workspace: Option<&'static str>,
+    /// Keep the app in the Simple workspace: every other workspace (the professional layouts) is
+    /// out of reach, and its tools live in the Simple workspace's own panels (set by the desktop
+    /// app of this build).
+    pub simple_only: bool,
     /// Interface language to set when none has been chosen yet (set by the desktop app).
     pub first_run_language: Option<&'static str>,
     /// Window ▸ Workspaces: saved layouts ([`dock::WORKSPACES_FILE`] in the data directory).
