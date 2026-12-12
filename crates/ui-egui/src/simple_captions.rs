@@ -201,7 +201,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 t.accent
             };
             ui.painter().rect_filled(button, 6.0, fill);
-            ui.painter().text(button.center(), Align2::CENTER_CENTER, name, Tokens::semibold(12.0), if available { Color32::WHITE } else { t.text_dim });
+            ui.painter().text(button.center(), Align2::CENTER_CENTER, name, Tokens::semibold(12.0), if available { t.on_accent } else { t.text_dim });
             crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
             if !available {
                 // said in the panel, not only in a tooltip: the button can't be pressed

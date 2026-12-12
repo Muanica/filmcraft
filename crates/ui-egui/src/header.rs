@@ -131,13 +131,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         // the Simple workspace has an Export button in its place, the step a learner looks for
         let simple = app.ui.workspace == crate::simple_bar::WORKSPACE;
         let (label, icon) = action_look(simple);
-        let g = p.layout_no_wrap(label.to_string(), Tokens::ui(12.0), Color32::WHITE);
+        let g = p.layout_no_wrap(label.to_string(), Tokens::ui(12.0), t.on_accent);
         let w = g.size().x + 34.0;
         let r = Rect::from_min_size(pos2(wr.min.x - w - 14.0, rect.center().y - 12.0), vec2(w, 24.0));
         let resp = action_button(app, ui, r, label, simple);
         ui.painter().rect_filled(r, 12.0, if resp.hovered() { t.accent_hover } else { t.accent });
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(14.0, 14.0)), icon, Color32::WHITE);
-        ui.painter().galley(pos2(r.min.x + 25.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(14.0, 14.0)), icon, t.on_accent);
+        ui.painter().galley(pos2(r.min.x + 25.0, r.center().y - g.size().y / 2.0), g, t.on_accent);
         // Localized menus and user titles can be wider than English. Use the actual gap.
         let left = left_end + 12.0;
         let right = r.min.x - 12.0;

@@ -4,8 +4,16 @@ impl FilmcraftApp {
     /// Show theme `k` with the Settings ▸ Appearance highlight colour and contrast.
     pub fn set_theme(&mut self, ctx: &egui::Context, k: ThemeKind) {
         let a = &self.session.prefs.appearance;
-        let highlight = filmcraft_engine::settings::parse_hex(&a.highlight_color);
-        self.tokens = Tokens::for_kind(k).with_appearance(highlight, a.accessible_contrast);
+        let mut highlight = filmcraft_engine::settings::parse_hex(&a.highlight_color);
+        let mut base = Tokens::for_kind(k);
+        if self.simple_only {
+            // the Cosmo look; a highlight colour the user chose still wins over its amber
+            base = base.cosmo();
+            if highlight == filmcraft_engine::settings::parse_hex(filmcraft_engine::settings::DEFAULT_HIGHLIGHT) {
+                highlight = None;
+            }
+        }
+        self.tokens = base.with_appearance(highlight, a.accessible_contrast);
         theme::apply_visuals(ctx, &self.tokens);
         self.apply_tooltips(ctx);
         self.ui.dark = k != ThemeKind::Light;

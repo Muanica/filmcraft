@@ -543,8 +543,8 @@ fn section(
         app.auto.add_response(&format!("props.{key}.enabled"), &resp, name);
         if on {
             ui.painter().rect_filled(b, 3.0, t.accent);
-            ui.painter().line_segment([b.center() + vec2(-4.0, 0.0), b.center() + vec2(-1.0, 3.5)], Stroke::new(1.8, Color32::WHITE));
-            ui.painter().line_segment([b.center() + vec2(-1.0, 3.5), b.center() + vec2(4.5, -3.5)], Stroke::new(1.8, Color32::WHITE));
+            ui.painter().line_segment([b.center() + vec2(-4.0, 0.0), b.center() + vec2(-1.0, 3.5)], Stroke::new(1.8, t.on_accent));
+            ui.painter().line_segment([b.center() + vec2(-1.0, 3.5), b.center() + vec2(4.5, -3.5)], Stroke::new(1.8, t.on_accent));
         } else {
             ui.painter().rect_stroke(b, 3.0, Stroke::new(1.3, t.text_dim), StrokeKind::Inside);
         }
@@ -737,7 +737,7 @@ fn switch(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, on: bool, id: &str
     let p = ui.painter();
     if on {
         p.rect_filled(r, rad, t.accent);
-        p.circle_filled(pos2(r.max.x - rad, r.center().y), rad - 4.0, Color32::WHITE);
+        p.circle_filled(pos2(r.max.x - rad, r.center().y), rad - 4.0, t.on_accent);
     } else {
         p.rect_filled(r, rad, t.field_border);
         p.circle_filled(pos2(r.min.x + rad, r.center().y), rad - 4.0, t.text_dim);
@@ -1407,6 +1407,19 @@ fn paint_animation(p: &egui::Painter, r: Rect, id: &str, dim: Color32, fg: Color
         p.rect_stroke(rect, 3.0, Stroke::new(1.6, col), StrokeKind::Middle);
     };
     let full = Rect::from_center_size(c, vec2(r.width() * 0.7, r.height() * 0.55));
+    // the newer animations share the drawing of the one they move like
+    let id = match id {
+        "flickerIn" | "strobe" => "fade",
+        "zoomPunch" | "bounceIn" | "heartbeat" | "jelly" | "beatZoom" => "pop",
+        "dropIn" | "hop" => "slideDown",
+        "riseUp" => "slideUp",
+        "bounceLeft" | "rollIn" => "slideLeft",
+        "bounceRight" => "slideRight",
+        "swingIn" | "tiltIn" | "wiggle" => "swing",
+        "turn" => "spin",
+        "shake" | "orbit" => "float",
+        other => other,
+    };
     let arrow = |from: Pos2, to: Pos2| {
         line(from, to);
         let d = (to - from).normalized();

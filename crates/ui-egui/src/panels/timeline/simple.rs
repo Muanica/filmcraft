@@ -478,7 +478,7 @@ fn draw_rows(app: &mut FilmcraftApp, ctx: &egui::Context, painter: &egui::Painte
                 let r = transition_rect(view, row, x.start, x.end());
                 let sel = app.session.state.transition_selection.contains(&x.id);
                 p.rect_filled(r, 4.0, if sel { t.accent } else { Color32::WHITE });
-                icons::paint(&p, r.shrink(3.0), Icon::Slide, if sel { Color32::WHITE } else { Color32::BLACK });
+                icons::paint(&p, r.shrink(3.0), Icon::Slide, if sel { t.on_accent } else { Color32::BLACK });
                 app.auto.add(&format!("timeline.simple.transition.{}", x.id.0), r, x.effect.def().map_or("Transition", |d| d.name));
             }
         }
@@ -800,7 +800,7 @@ fn draw_cut_buttons(app: &mut FilmcraftApp, p: &egui::Painter, view: &View, seq:
         if near || matches!(hit, Some(Hit::AddTransition(c)) if c == clip) {
             let on = matches!(hit, Some(Hit::AddTransition(c)) if c == clip);
             p.rect_filled(r, 4.0, if on { app.tokens.accent } else { Color32::WHITE });
-            icons::paint(p, r.shrink(4.0), Icon::Plus, if on { Color32::WHITE } else { Color32::BLACK });
+            icons::paint(p, r.shrink(4.0), Icon::Plus, if on { app.tokens.on_accent } else { Color32::BLACK });
         }
     }
 }

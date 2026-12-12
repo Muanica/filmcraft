@@ -46,6 +46,16 @@ pub const PRESETS: &[(&str, &str, Kind)] = &[
     ("slideDown", "From above", Kind::In),
     ("spin", "Spin", Kind::In),
     ("pop", "Pop", Kind::In),
+    ("dropIn", "Drop in", Kind::In),
+    ("riseUp", "Rise", Kind::In),
+    ("zoomPunch", "Punch in", Kind::In),
+    ("bounceIn", "Bounce", Kind::In),
+    ("swingIn", "Swing in", Kind::In),
+    ("bounceLeft", "Bounce from the left", Kind::In),
+    ("bounceRight", "Bounce from the right", Kind::In),
+    ("rollIn", "Roll in", Kind::In),
+    ("tiltIn", "Tilt", Kind::In),
+    ("flickerIn", "Flicker on", Kind::In),
     ("fade", "Fade", Kind::Out),
     ("zoomIn", "Grow", Kind::Out),
     ("zoomOut", "Shrink", Kind::Out),
@@ -55,10 +65,29 @@ pub const PRESETS: &[(&str, &str, Kind)] = &[
     ("slideDown", "Up", Kind::Out),
     ("spin", "Spin", Kind::Out),
     ("pop", "Pop", Kind::Out),
+    ("dropIn", "Fall away", Kind::Out),
+    ("riseUp", "Sink", Kind::Out),
+    ("zoomPunch", "Punch out", Kind::Out),
+    ("bounceIn", "Bounce", Kind::Out),
+    ("swingIn", "Swing out", Kind::Out),
+    ("bounceLeft", "Bounce to the left", Kind::Out),
+    ("bounceRight", "Bounce to the right", Kind::Out),
+    ("rollIn", "Roll out", Kind::Out),
+    ("tiltIn", "Tilt", Kind::Out),
+    ("flickerIn", "Flicker off", Kind::Out),
     ("pulse", "Pulse", Kind::Loop),
     ("swing", "Swing", Kind::Loop),
     ("float", "Drift", Kind::Loop),
     ("blink", "Blink", Kind::Loop),
+    ("beatZoom", "Beat zoom", Kind::Loop),
+    ("heartbeat", "Heartbeat", Kind::Loop),
+    ("shake", "Shake", Kind::Loop),
+    ("hop", "Hop", Kind::Loop),
+    ("wiggle", "Wiggle", Kind::Loop),
+    ("jelly", "Jelly", Kind::Loop),
+    ("orbit", "Orbit", Kind::Loop),
+    ("turn", "Turn", Kind::Loop),
+    ("strobe", "Strobe", Kind::Loop),
 ];
 
 /// The four animated parameters' base values, where the animation comes to rest.
@@ -94,6 +123,112 @@ fn keys(id: &str, b: Base, frame: (f64, f64)) -> Option<Vec<Track>> {
         "swing" => vec![("rotation", vec![(0.0, f(b.rotation)), (0.25, f(b.rotation + 6.0)), (0.75, f(b.rotation - 6.0)), (1.0, f(b.rotation))])],
         "float" => vec![("position", vec![(0.0, p(b.position)), (0.5, p(Vec2::new(b.position.x, b.position.y - frame.1 * 0.02))), (1.0, p(b.position))])],
         "blink" => vec![("opacity", vec![(0.0, f(b.opacity)), (0.5, f(b.opacity * 0.3)), (1.0, f(b.opacity))])],
+        // ---- entrances (an exit plays them backwards)
+        "dropIn" => vec![(
+            "position",
+            vec![
+                (0.0, p(Vec2::new(b.position.x, b.position.y - frame.1 * 0.6))),
+                (0.65, p(Vec2::new(b.position.x, b.position.y + frame.1 * 0.03))),
+                (0.85, p(Vec2::new(b.position.x, b.position.y - frame.1 * 0.01))),
+                (1.0, p(b.position)),
+            ],
+        )],
+        "riseUp" => vec![("position", vec![(0.0, p(Vec2::new(b.position.x, b.position.y + frame.1 * 0.12))), (1.0, p(b.position))]), fade],
+        "zoomPunch" => {
+            vec![("scale", vec![(0.0, f(b.scale * 1.7)), (0.6, f(b.scale * 0.94)), (1.0, f(b.scale))]), ("opacity", vec![(0.0, f(0.0)), (0.3, f(b.opacity))])]
+        }
+        "bounceIn" => vec![("scale", vec![(0.0, f(0.0)), (0.45, f(b.scale * 1.2)), (0.7, f(b.scale * 0.9)), (0.88, f(b.scale * 1.05)), (1.0, f(b.scale))])],
+        "swingIn" => vec![
+            ("rotation", vec![(0.0, f(b.rotation - 25.0)), (0.55, f(b.rotation + 10.0)), (0.8, f(b.rotation - 4.0)), (1.0, f(b.rotation))]),
+            ("opacity", vec![(0.0, f(0.0)), (0.35, f(b.opacity))]),
+        ],
+        "bounceLeft" | "bounceRight" => {
+            let s = if id == "bounceLeft" { -1.0 } else { 1.0 };
+            vec![(
+                "position",
+                vec![
+                    (0.0, p(Vec2::new(b.position.x + s * frame.0, b.position.y))),
+                    (0.7, p(Vec2::new(b.position.x - s * frame.0 * 0.04, b.position.y))),
+                    (0.88, p(Vec2::new(b.position.x + s * frame.0 * 0.012, b.position.y))),
+                    (1.0, p(b.position)),
+                ],
+            )]
+        }
+        "rollIn" => vec![
+            ("position", vec![(0.0, p(Vec2::new(b.position.x - frame.0, b.position.y))), (1.0, p(b.position))]),
+            ("rotation", vec![(0.0, f(b.rotation - 360.0)), (1.0, f(b.rotation))]),
+        ],
+        "tiltIn" => vec![
+            ("rotation", vec![(0.0, f(b.rotation + 15.0)), (1.0, f(b.rotation))]),
+            ("position", vec![(0.0, p(Vec2::new(b.position.x, b.position.y + frame.1 * 0.05))), (1.0, p(b.position))]),
+            fade,
+        ],
+        "flickerIn" => vec![(
+            "opacity",
+            vec![(0.0, f(0.0)), (0.2, f(b.opacity)), (0.35, f(b.opacity * 0.15)), (0.55, f(b.opacity)), (0.7, f(b.opacity * 0.4)), (1.0, f(b.opacity))],
+        )],
+        // ---- loops
+        "beatZoom" => vec![("scale", vec![(0.0, f(b.scale)), (0.08, f(b.scale * 1.15)), (0.5, f(b.scale)), (1.0, f(b.scale))])],
+        "heartbeat" => vec![(
+            "scale",
+            vec![(0.0, f(b.scale)), (0.15, f(b.scale * 1.12)), (0.3, f(b.scale)), (0.45, f(b.scale * 1.08)), (0.6, f(b.scale)), (1.0, f(b.scale))],
+        )],
+        "shake" => {
+            let d = frame.0 * 0.012;
+            let at = |dx: f64, dy: f64| p(Vec2::new(b.position.x + dx, b.position.y + dy));
+            vec![(
+                "position",
+                vec![
+                    (0.0, at(0.0, 0.0)),
+                    (0.2, at(d, -d * 0.5)),
+                    (0.4, at(-d, d * 0.4)),
+                    (0.6, at(d * 0.6, d * 0.6)),
+                    (0.8, at(-d * 0.7, -d * 0.3)),
+                    (1.0, at(0.0, 0.0)),
+                ],
+            )]
+        }
+        "hop" => {
+            let at = |dy: f64| p(Vec2::new(b.position.x, b.position.y + dy));
+            vec![("position", vec![(0.0, at(0.0)), (0.3, at(-frame.1 * 0.04)), (0.55, at(0.0)), (0.7, at(-frame.1 * 0.015)), (0.85, at(0.0)), (1.0, at(0.0))])]
+        }
+        "wiggle" => vec![(
+            "rotation",
+            vec![
+                (0.0, f(b.rotation)),
+                (0.2, f(b.rotation + 3.0)),
+                (0.4, f(b.rotation - 3.0)),
+                (0.6, f(b.rotation + 2.0)),
+                (0.8, f(b.rotation - 2.0)),
+                (1.0, f(b.rotation)),
+            ],
+        )],
+        "jelly" => vec![("scale", vec![(0.0, f(b.scale)), (0.25, f(b.scale * 1.1)), (0.5, f(b.scale * 0.95)), (0.75, f(b.scale * 1.03)), (1.0, f(b.scale))])],
+        "orbit" => {
+            let r = frame.1 * 0.02;
+            let pts = (0..=8)
+                .map(|k| {
+                    let a = std::f64::consts::TAU * f64::from(k) / 8.0;
+                    (f64::from(k) / 8.0, p(Vec2::new(b.position.x + r * a.cos() - r, b.position.y + r * a.sin())))
+                })
+                .collect();
+            vec![("position", pts)]
+        }
+        "turn" => vec![("rotation", vec![(0.0, f(b.rotation)), (1.0, f(b.rotation + 360.0))])],
+        "strobe" => vec![(
+            "opacity",
+            vec![
+                (0.0, f(b.opacity)),
+                (0.24, f(b.opacity)),
+                (0.25, f(0.0)),
+                (0.49, f(0.0)),
+                (0.5, f(b.opacity)),
+                (0.74, f(b.opacity)),
+                (0.75, f(0.0)),
+                (0.99, f(0.0)),
+                (1.0, f(b.opacity)),
+            ],
+        )],
         _ => return None,
     })
 }

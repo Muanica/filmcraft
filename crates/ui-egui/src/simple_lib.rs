@@ -430,11 +430,11 @@ fn big_button(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, auto: &str, icon: 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     app.auto.add_response(auto, &resp, label);
     ui.painter().rect_filled(r, 6.0, if resp.hovered() { t.accent } else { t.accent.gamma_multiply(0.85) });
-    let text = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(13.0), Color32::WHITE);
+    let text = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(13.0), t.on_accent);
     let total = 20.0 + 6.0 + text.size().x;
     let x = r.center().x - total / 2.0;
-    icons::paint(ui.painter(), Rect::from_min_size(pos2(x, r.center().y - 9.0), vec2(18.0, 18.0)), icon, Color32::WHITE);
-    ui.painter().galley(pos2(x + 26.0, r.center().y - text.size().y / 2.0), text, Color32::WHITE);
+    icons::paint(ui.painter(), Rect::from_min_size(pos2(x, r.center().y - 9.0), vec2(18.0, 18.0)), icon, t.on_accent);
+    ui.painter().galley(pos2(x + 26.0, r.center().y - text.size().y / 2.0), text, t.on_accent);
     crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
     resp.clicked()
 }
@@ -532,7 +532,7 @@ fn effect_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, kind: Effe
                     // the add badge, as the click does
                     let plus = Rect::from_center_size(pos2(pic.max.x - 12.0, pic.max.y - 12.0), vec2(20.0, 20.0));
                     ui.painter().circle_filled(plus.center(), 10.0, t.accent);
-                    icons::paint(ui.painter(), plus.shrink(4.0), Icon::Plus, Color32::WHITE);
+                    icons::paint(ui.painter(), plus.shrink(4.0), Icon::Plus, t.on_accent);
                 }
                 let label = ui.painter().layout(name.to_string(), Tokens::ui(11.0), t.text, r.width() - 4.0);
                 ui.painter().with_clip_rect(r).galley(pos2(r.center().x - label.size().x / 2.0, pic.max.y + 4.0), label, t.text);

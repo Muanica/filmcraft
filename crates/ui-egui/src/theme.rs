@@ -61,6 +61,8 @@ pub struct Tokens {
     pub focus: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
+    /// Text and icons drawn on an accent fill (buttons, badges, switches).
+    pub on_accent: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     pub text_faint: Color32,
@@ -163,6 +165,7 @@ impl Tokens {
             focus: Color32::from_rgb(0x57, 0x94, 0xec),
             accent: Color32::from_rgb(0x2f, 0x6b, 0xdf),
             accent_hover: Color32::from_rgb(0x3f, 0x7c, 0xe8),
+            on_accent: Color32::WHITE,
             text: Color32::from_rgb(0xd1, 0xd1, 0xd1),
             text_dim: Color32::from_rgb(0xb0, 0xb0, 0xb0),
             text_faint: Color32::from_rgb(0x6e, 0x6e, 0x6e),
@@ -336,6 +339,68 @@ impl Tokens {
     /// Settings ▸ Appearance on top of a theme: the highlight colour (selections, primary buttons,
     /// the focus outline, the playhead, timecodes, drag values and track targeting) and accessible
     /// colour contrast (brighter secondary text and borders).
+    /// The Cosmo look of the Simple editor: graphite neutrals with one amber accent and dark ink on
+    /// the accent (the bright amber is too light for white text). The light theme keeps its greys
+    /// and takes only the accent, a deeper amber that stays readable on white.
+    pub fn cosmo(mut self) -> Self {
+        let rgb = Color32::from_rgb;
+        if self.kind == ThemeKind::Light {
+            self.accent = rgb(0xb3, 0x64, 0x0e);
+            self.accent_hover = rgb(0xc2, 0x6f, 0x12);
+            self.focus = self.accent;
+            self.playhead = self.accent;
+            self.timecode = rgb(0x9a, 0x55, 0x0b);
+            self.hot_text = self.timecode;
+            self.track_target = self.accent;
+            return self;
+        }
+        let (bg, panel, raised, line, line2) =
+            (rgb(0x0d, 0x0d, 0x0e), rgb(0x13, 0x13, 0x14), rgb(0x1a, 0x1a, 0x1c), rgb(0x29, 0x29, 0x2c), rgb(0x3a, 0x3a, 0x3f));
+        let (amber, amber_hi, ink) = (rgb(0xf2, 0xa3, 0x3a), rgb(0xff, 0xbb, 0x5c), rgb(0x1b, 0x12, 0x04));
+        let (text, muted, faint) = (rgb(0xec, 0xeb, 0xe6), rgb(0xa9, 0xa7, 0xa0), rgb(0x76, 0x74, 0x6e));
+        self.app_bg = bg;
+        self.header_bg = panel;
+        self.panel_bg = panel;
+        self.tab_bg = panel;
+        self.tab_text = muted;
+        self.tab_text_active = text;
+        self.focus = amber;
+        self.accent = amber;
+        self.accent_hover = amber_hi;
+        self.on_accent = ink;
+        self.text = text;
+        self.text_dim = muted;
+        self.text_faint = faint;
+        self.icon = muted;
+        self.icon_active = text;
+        self.hover = raised;
+        self.pressed = line;
+        self.field_bg = rgb(0x0f, 0x0f, 0x10);
+        self.field_border = line2;
+        self.separator = line;
+        self.row_alt = rgb(0x16, 0x16, 0x18);
+        self.row_selected = rgb(0x2a, 0x24, 0x1a);
+        self.hot_text = amber;
+        self.pill_active_bg = line;
+        self.control_surface = raised;
+        self.control_well = rgb(0x0b, 0x0b, 0x0c);
+        self.control_border = line2;
+        self.button_hover = raised;
+        self.button_border = line2;
+        self.tl_bg = panel;
+        self.tl_track_bg = panel;
+        self.tl_track_bg_alt = rgb(0x16, 0x16, 0x18);
+        self.tl_header_bg = panel;
+        self.tl_ruler_bg = panel;
+        self.tl_ruler_text = muted;
+        self.playhead = amber;
+        self.track_target = rgb(0xc9, 0x82, 0x2a);
+        self.monitor_bg = bg;
+        self.timecode = amber;
+        self.radius_sm = 6.0;
+        self
+    }
+
     pub fn with_appearance(mut self, highlight: Option<[u8; 3]>, accessible_contrast: bool) -> Self {
         if let Some([r, g, b]) = highlight {
             let c = Color32::from_rgb(r, g, b);
@@ -469,7 +534,7 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Tokens) {
     v.faint_bg_color = t.row_alt;
     v.override_text_color = Some(t.text);
     v.selection.bg_fill = t.accent;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.stroke = Stroke::new(1.0, t.on_accent);
     v.hyperlink_color = t.accent;
     v.window_stroke = Stroke::new(1.0, t.field_border);
     v.window_corner_radius = egui::CornerRadius::same(6);

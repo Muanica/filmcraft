@@ -1609,6 +1609,26 @@ fn ready_made_animations_write_and_replace_keyframes() {
     s.active_sequence().unwrap().check().unwrap();
 }
 
+/// Every ready-made animation in the list writes keyframes, and an entrance or exit undone with
+/// none leaves the clip as it was.
+#[test]
+fn every_ready_made_animation_animates() {
+    let mut s = demo();
+    let it = v1(&s)[1].clone();
+    let before = clip(&s, it.id.0).effects.clone();
+    for (id, _, kind) in crate::animations::PRESETS {
+        let kind = match kind {
+            crate::animations::Kind::In => "in",
+            crate::animations::Kind::Out => "out",
+            crate::animations::Kind::Loop => "loop",
+        };
+        let r = s.execute("effects.animate", json!({"clip": it.id.0, "kind": kind, "preset": id, "seconds": 0.5})).unwrap();
+        assert!(r["keyframes"].as_u64().unwrap_or(0) > 0, "{kind} {id} wrote keyframes");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(clip(&s, it.id.0).effects, before, "each one undoes");
+}
+
 /// A sound's fades are silent at its ends and at its level after (before) them; a new length
 /// replaces the old one, and 0 takes the fade away.
 #[test]
